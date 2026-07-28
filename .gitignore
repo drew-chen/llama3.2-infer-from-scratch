@@ -1,0 +1,7 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+
+# Downloaded model artifacts are reproducible and can be several GB.
+models/
