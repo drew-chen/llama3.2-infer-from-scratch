@@ -1,0 +1,61 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from paged_inference.config import EngineConfig
+
+
+def write_hugging_face_config(
+    directory: Path,
+    **overrides: object,
+) -> Path:
+    hugging_face_config = {
+        "max_position_embeddings": 131_072,
+        "num_hidden_layers": 16,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "head_dim": 64,
+        "torch_dtype": "bfloat16",
+    }
+    hugging_face_config.update(overrides)
+
+    config_path = directory / "config.json"
+    config_path.write_text(json.dumps(hugging_face_config), encoding="utf-8")
+    return config_path
+
+
+def test_loads_engine_config_and_derives_kv_sizes(tmp_path: Path) -> None:
+    write_hugging_face_config(tmp_path)
+
+    config = EngineConfig.from_hugging_face(tmp_path)
+
+    assert config.model_max_context_length == 131_072
+    assert config.max_context_length == 4096
+    assert config.kv_block_size_tokens == 16
+    assert config.cache_dtype_bytes == 2
+    assert config.kv_bytes_per_token == 32_768
+    assert config.kv_block_size_bytes == 524_288
+
+
+def test_accepts_config_file_and_engine_overrides(tmp_path: Path) -> None:
+    config_path = write_hugging_face_config(tmp_path)
+
+    config = EngineConfig.from_hugging_face(
+        config_path,
+        max_context_length=8192,
+        kv_block_size_tokens=32,
+        cache_dtype="float8_e4m3fn",
+    )
+
+    assert config.max_context_length == 8192
+    assert config.kv_block_size_tokens == 32
+    assert config.cache_dtype_bytes == 1
+    assert config.kv_block_size_bytes == 524_288
+
+
+def test_rejects_context_length_larger_than_model_limit(tmp_path: Path) -> None:
+    write_hugging_face_config(tmp_path, max_position_embeddings=2048)
+
+    with pytest.raises(ValueError, match="cannot exceed"):
+        EngineConfig.from_hugging_face(tmp_path)
