@@ -65,6 +65,7 @@ def test_async_llm_accepts_requests_from_multiple_producers() -> None:
 
 def test_constructs_engine_config_and_cache_from_model_path(tmp_path: Path) -> None:
     model_config = {
+        "model_type": "llama",
         "max_position_embeddings": 8192,
         "vocab_size": 128,
         "hidden_size": 32,
@@ -95,6 +96,7 @@ def test_constructs_engine_config_and_cache_from_model_path(tmp_path: Path) -> N
 
 def test_rejects_cache_budget_smaller_than_one_block(tmp_path: Path) -> None:
     model_config = {
+        "model_type": "llama",
         "max_position_embeddings": 8192,
         "vocab_size": 128,
         "hidden_size": 32,

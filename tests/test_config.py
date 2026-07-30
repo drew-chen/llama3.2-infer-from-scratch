@@ -11,6 +11,7 @@ def write_hugging_face_config(
     **overrides: object,
 ) -> Path:
     hugging_face_config = {
+        "model_type": "llama",
         "max_position_embeddings": 131_072,
         "vocab_size": 128,
         "hidden_size": 2048,
@@ -39,12 +40,12 @@ def test_loads_engine_config_and_derives_kv_sizes(tmp_path: Path) -> None:
 
     config = EngineConfig.from_hugging_face(tmp_path)
 
-    assert config.model_max_context_length == 131_072
+    assert config.model_config.max_position_embeddings == 131_072
     assert config.max_context_length == 4096
-    assert config.hidden_size == 2048
-    assert config.intermediate_size == 8192
-    assert config.rms_norm_eps == 1e-5
-    assert config.tie_word_embeddings is True
+    assert config.model_config.hidden_size == 2048
+    assert config.model_config.intermediate_size == 8192
+    assert config.model_config.rms_norm_eps == 1e-5
+    assert config.model_config.tie_word_embeddings is True
     assert config.kv_block_size_tokens == 16
     assert config.cache_dtype_bytes == 2
     assert config.kv_bytes_per_token == 32_768
