@@ -6,7 +6,6 @@ from contextlib import suppress
 from pathlib import Path
 
 import pytest
-import torch
 
 from paged_inference.async_llm import AsyncLLM
 from paged_inference.engine.request import EngineRequest
@@ -67,9 +66,14 @@ def test_async_llm_accepts_requests_from_multiple_producers() -> None:
 def test_constructs_engine_config_and_cache_from_model_path(tmp_path: Path) -> None:
     model_config = {
         "max_position_embeddings": 8192,
+        "vocab_size": 128,
+        "hidden_size": 32,
+        "intermediate_size": 64,
         "num_hidden_layers": 2,
+        "num_attention_heads": 4,
         "num_key_value_heads": 4,
         "head_dim": 8,
+        "rms_norm_eps": 1e-5,
         "torch_dtype": "bfloat16",
     }
     (tmp_path / "config.json").write_text(
@@ -92,9 +96,14 @@ def test_constructs_engine_config_and_cache_from_model_path(tmp_path: Path) -> N
 def test_rejects_cache_budget_smaller_than_one_block(tmp_path: Path) -> None:
     model_config = {
         "max_position_embeddings": 8192,
+        "vocab_size": 128,
+        "hidden_size": 32,
+        "intermediate_size": 64,
         "num_hidden_layers": 2,
+        "num_attention_heads": 4,
         "num_key_value_heads": 4,
         "head_dim": 8,
+        "rms_norm_eps": 1e-5,
         "torch_dtype": "bfloat16",
     }
     (tmp_path / "config.json").write_text(

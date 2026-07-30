@@ -16,9 +16,22 @@ class EngineConfig:
 
     model_max_context_length: int
     max_context_length: int
+    vocab_size: int
+    hidden_size: int
+    intermediate_size: int
     num_hidden_layers: int
+    num_attention_heads: int
     num_key_value_heads: int
     head_dim: int
+    rms_norm_eps: float
+    hidden_act: str
+    attention_bias: bool
+    mlp_bias: bool
+    tie_word_embeddings: bool
+    pad_token_id: int | None
+    rope_theta: float
+    rope_scaling: dict[str, object] | None
+    model_dtype: str
     cache_dtype: str
     kv_block_size_tokens: int
 
@@ -77,9 +90,22 @@ class EngineConfig:
         return cls(
             model_max_context_length=model_max_context_length,
             max_context_length=max_context_length,
+            vocab_size=hugging_face_config["vocab_size"],
+            hidden_size=hugging_face_config["hidden_size"],
+            intermediate_size=hugging_face_config["intermediate_size"],
             num_hidden_layers=hugging_face_config["num_hidden_layers"],
+            num_attention_heads=hugging_face_config["num_attention_heads"],
             num_key_value_heads=hugging_face_config["num_key_value_heads"],
             head_dim=hugging_face_config["head_dim"],
+            rms_norm_eps=hugging_face_config["rms_norm_eps"],
+            hidden_act=hugging_face_config.get("hidden_act", "silu"),
+            attention_bias=hugging_face_config.get("attention_bias", False),
+            mlp_bias=hugging_face_config.get("mlp_bias", False),
+            tie_word_embeddings=hugging_face_config.get("tie_word_embeddings", False),
+            pad_token_id=hugging_face_config.get("pad_token_id"),
+            rope_theta=hugging_face_config.get("rope_theta", 10_000.0),
+            rope_scaling=hugging_face_config.get("rope_scaling"),
+            model_dtype=hugging_face_config["torch_dtype"],
             cache_dtype=resolved_cache_dtype,
             kv_block_size_tokens=kv_block_size_tokens,
         )

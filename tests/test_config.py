@@ -12,10 +12,19 @@ def write_hugging_face_config(
 ) -> Path:
     hugging_face_config = {
         "max_position_embeddings": 131_072,
+        "vocab_size": 128,
+        "hidden_size": 2048,
+        "intermediate_size": 8192,
         "num_hidden_layers": 16,
         "num_attention_heads": 32,
         "num_key_value_heads": 8,
         "head_dim": 64,
+        "rms_norm_eps": 1e-5,
+        "hidden_act": "silu",
+        "attention_bias": False,
+        "mlp_bias": False,
+        "tie_word_embeddings": True,
+        "rope_theta": 500_000.0,
         "torch_dtype": "bfloat16",
     }
     hugging_face_config.update(overrides)
@@ -32,6 +41,10 @@ def test_loads_engine_config_and_derives_kv_sizes(tmp_path: Path) -> None:
 
     assert config.model_max_context_length == 131_072
     assert config.max_context_length == 4096
+    assert config.hidden_size == 2048
+    assert config.intermediate_size == 8192
+    assert config.rms_norm_eps == 1e-5
+    assert config.tie_word_embeddings is True
     assert config.kv_block_size_tokens == 16
     assert config.cache_dtype_bytes == 2
     assert config.kv_bytes_per_token == 32_768
