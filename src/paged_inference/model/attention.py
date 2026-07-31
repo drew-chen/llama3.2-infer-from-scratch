@@ -44,9 +44,6 @@ class LlamaAttention(nn.Module):
         self.num_attention_heads = config.num_attention_heads
         self.num_key_value_heads = config.num_key_value_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = (
-            config.num_attention_heads // config.num_key_value_heads
-        )
 
         query_size = config.num_attention_heads * config.head_dim
         key_value_size = config.num_key_value_heads * config.head_dim
@@ -115,6 +112,5 @@ class LlamaAttention(nn.Module):
             key_cache,
             value_cache,
             metadata,
-            self.num_key_value_groups,
         )
         return self.o_proj(output.flatten(1))

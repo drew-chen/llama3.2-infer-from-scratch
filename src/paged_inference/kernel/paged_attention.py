@@ -78,7 +78,6 @@ def paged_attention(
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
     metadata: AttentionMetadata,
-    num_key_value_groups: int,
 ) -> torch.Tensor:
     """Attend each request's queries to its paged causal K/V history.
 
@@ -119,10 +118,10 @@ def paged_attention(
         block_offsets = logical_positions.remainder(block_size)
         physical_blocks = metadata.block_tables[request_idx][logical_blocks]
 
-        # TODO: Replace this dense gather, per-request loop, and KV-head
-        # expansion with a custom paged-attention kernel. It should consume the
-        # block tables directly and read physical cache pages while computing
-        # attention, without materializing each request's complete K/V history.
+        # TODO: Replace this dense gather and per-request loop with a custom
+        # paged-attention kernel. It should consume the block tables directly
+        # and read physical cache pages while computing attention, without
+        # materializing each request's complete K/V history.
         # Tensor indexing gathers the scattered pages into dense tensors in
         # logical token order: [sequence_length, num_kv_heads, head_dim].
         keys = key_cache[
@@ -137,19 +136,25 @@ def paged_attention(
             block_offsets,
             :,
         ].to(queries.dtype)
-        # Separately, duplicate each shared KV head for its grouped query heads.
-        keys = keys.repeat_interleave(num_key_value_groups, dim=1)
-        values = values.repeat_interleave(num_key_value_groups, dim=1)
-
         request_queries = queries[query_start:query_end]
         query_positions = positions[query_start:query_end]
-        causal_mask = logical_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
+        is_full_prefill = request_queries.shape[0] == sequence_length
+        # Full prefill uses SDPA's causal mode. A single decode query is the
+        # newest token and can attend to its entire history without a mask.
+        # Only a future partial/chunked prefill needs an explicit offset mask.
+        causal_mask = None
+        if not is_full_prefill and request_queries.shape[0] > 1:
+            causal_mask = logical_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
         request_output = F.scaled_dot_product_attention(
             request_queries.transpose(0, 1).unsqueeze(0),
             keys.transpose(0, 1).unsqueeze(0),
             values.transpose(0, 1).unsqueeze(0),
             attn_mask=causal_mask,
             dropout_p=0.0,
+            is_causal=is_full_prefill,
+            # Let SDPA map grouped query heads to shared KV heads without an
+            # explicit repeat_interleave in the reference implementation.
+            enable_gqa=request_queries.shape[1] != keys.shape[1],
         )
         output[query_start:query_end] = request_output.squeeze(0).transpose(0, 1)
 

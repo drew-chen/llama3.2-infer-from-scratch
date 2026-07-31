@@ -20,7 +20,6 @@ def test_initializes_llama_module_dimensions(make_config) -> None:
     assert layer.self_attn.k_proj.weight.shape == (16, 32)
     assert layer.self_attn.v_proj.weight.shape == (16, 32)
     assert layer.self_attn.o_proj.weight.shape == (32, 32)
-    assert layer.self_attn.num_key_value_groups == 2
 
     assert layer.mlp.gate_proj.weight.shape == (64, 32)
     assert layer.mlp.up_proj.weight.shape == (64, 32)

@@ -9,7 +9,10 @@ from paged_inference.engine.request import EngineRequest
 
 @dataclass
 class ScheduledWork:
+    """Describe the requests and cache mappings for one model step."""
+
     running_requests: list[EngineRequest]
+    block_tables: list[list[int]]
     batched_slot_mapping: list[int]
 
 
