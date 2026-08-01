@@ -9,11 +9,11 @@ from paged_inference.engine.request import EngineRequest, RequestStatus
 
 @dataclass
 class ScheduledWork:
-    """Describe the requests and cache mappings for one model step."""
+    """Describe one model step's requests and corresponding cache mappings."""
 
-    running_requests: list[EngineRequest]
+    requests: list[EngineRequest]
     block_tables: list[list[int]]
-    batched_slot_mapping: list[int]
+    slot_mapping: list[int]
 
 
 class Scheduler:
@@ -27,6 +27,12 @@ class Scheduler:
     def add_request(self, request: EngineRequest) -> None:
         """Add a new request to the end of the waiting queue."""
 
+        if self._kv_cache_manager is not None:
+            max_cached_tokens = (
+                len(request.prompt_token_ids) + request.max_new_tokens - 1
+            )
+            if not self._kv_cache_manager.can_ever_fit(max_cached_tokens):
+                raise ValueError("request can never fit in the KV cache")
         self._waiting_requests.append(request)
 
     def has_work(self) -> bool:
@@ -39,7 +45,7 @@ class Scheduler:
 
         scheduled_requests: list[EngineRequest] = []
         block_tables: list[list[int]] = []
-        batched_slot_mapping: list[int] = []
+        batch_slot_mapping: list[int] = []
 
         if self._kv_cache_manager is None:
             raise RuntimeError("Scheduler requires a KVCacheManager to schedule work")
@@ -54,7 +60,7 @@ class Scheduler:
             block_tables.append(
                 self._kv_cache_manager.get_block_table(request.request_id)
             )
-            batched_slot_mapping.extend(slot_mapping)
+            batch_slot_mapping.extend(slot_mapping)
 
         while self._waiting_requests:
             request = self._waiting_requests[0]
@@ -69,7 +75,7 @@ class Scheduler:
             block_tables.append(
                 self._kv_cache_manager.get_block_table(request.request_id)
             )
-            batched_slot_mapping.extend(slot_mapping)
+            batch_slot_mapping.extend(slot_mapping)
 
         if not scheduled_requests:
             raise RuntimeError(
@@ -77,9 +83,9 @@ class Scheduler:
             )
 
         return ScheduledWork(
-            running_requests=scheduled_requests,
+            requests=scheduled_requests,
             block_tables=block_tables,
-            batched_slot_mapping=batched_slot_mapping,
+            slot_mapping=batch_slot_mapping,
         )
 
     def finish_request(self, request: EngineRequest) -> None:

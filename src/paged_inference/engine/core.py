@@ -49,16 +49,12 @@ class EngineCore:
     ) -> None:
         """Apply model results to scheduled requests."""
 
-        requests = scheduler_output.running_requests
+        requests = scheduler_output.requests
         if model_output.shape != (len(requests),):
             raise ValueError("model output must contain one token ID per request")
 
         for request, output_token_id in zip(requests, model_output.tolist()):
-            num_scheduled_tokens = (
-                len(request.prompt_token_ids) - request.num_computed_tokens
-                if request.is_prefill
-                else 1
-            )
+            num_scheduled_tokens = request.num_scheduled_tokens
             request.num_computed_tokens += num_scheduled_tokens
             request.output_token_ids.append(output_token_id)
 

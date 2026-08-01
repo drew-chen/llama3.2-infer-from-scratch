@@ -88,9 +88,9 @@ def test_prepares_mixed_prefill_and_decode_batch(make_config) -> None:
 
     token_ids = runner.run(
         ScheduledWork(
-            running_requests=[prefill_request, decode_request],
+            requests=[prefill_request, decode_request],
             block_tables=[[1, 2], [0]],
-            batched_slot_mapping=[4, 5, 6, 7, 8, 2],
+            slot_mapping=[4, 5, 6, 7, 8, 2],
         )
     )
 
@@ -123,9 +123,9 @@ def test_rejects_slot_mapping_with_wrong_length(make_config) -> None:
     with pytest.raises(ValueError, match="one slot per scheduled token"):
         runner.run(
             ScheduledWork(
-                running_requests=[make_request([1, 2])],
+                requests=[make_request([1, 2])],
                 block_tables=[[0]],
-                batched_slot_mapping=[0],
+                slot_mapping=[0],
             )
         )
 
@@ -136,9 +136,9 @@ def test_runs_real_model_prefill_and_populates_cache(make_config) -> None:
 
     token_ids = runner.run(
         ScheduledWork(
-            running_requests=[make_request([1, 2])],
+            requests=[make_request([1, 2])],
             block_tables=[[0]],
-            batched_slot_mapping=[0, 1],
+            slot_mapping=[0, 1],
         )
     )
 

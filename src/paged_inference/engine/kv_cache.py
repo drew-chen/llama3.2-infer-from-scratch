@@ -31,11 +31,51 @@ class KVCacheManager:
     def __init__(self, config: EngineConfig, num_kv_blocks: int) -> None:
         if num_kv_blocks <= 0:
             raise ValueError("num_kv_blocks must be positive")
+        if config.kv_block_size_tokens <= 0:
+            raise ValueError("kv_block_size_tokens must be positive")
 
         self._block_size_tokens = config.kv_block_size_tokens
+        self._num_kv_blocks = num_kv_blocks
         self._request_id_to_block_table: dict[uuid.UUID, BlockTable] = {}
         # Each block ID reserves the corresponding block across all layers.
         self._physical_free_list = deque(range(num_kv_blocks))
+
+    @property
+    def block_size_tokens(self) -> int:
+        """Return the number of token slots in one physical block."""
+
+        return self._block_size_tokens
+
+    @property
+    def num_kv_blocks(self) -> int:
+        """Return the total number of physical blocks in the cache."""
+
+        return self._num_kv_blocks
+
+    @property
+    def num_free_blocks(self) -> int:
+        """Return the number of physical blocks available right now."""
+
+        return len(self._physical_free_list)
+
+    @property
+    def capacity_tokens(self) -> int:
+        """Return the maximum token slots that the whole cache can hold."""
+
+        return self._num_kv_blocks * self._block_size_tokens
+
+    def can_ever_fit(self, num_tokens: int) -> bool:
+        """
+        Return whether one request of ``num_tokens`` can fit in the cache.
+
+        Unlike an allocation attempt, this checks total capacity rather than
+        currently free blocks. Callers can use it to distinguish an impossible
+        request from temporary cache exhaustion caused by other requests.
+        """
+
+        if num_tokens < 0:
+            raise ValueError("num_tokens must not be negative")
+        return ceil(num_tokens / self._block_size_tokens) <= self._num_kv_blocks
 
     def allocate_slots(self, request: EngineRequest) -> SlotMapping | None:
         """
@@ -52,15 +92,9 @@ class KVCacheManager:
         Return the slot mapping for only the tokens scheduled in this step.
         Return None if the additional required blocks cannot be assigned.
         """
-        num_scheduled_tokens = (
-            len(request.prompt_token_ids) - request.num_computed_tokens
-            if request.is_prefill
-            else 1
-        )
-
         block_table = self._request_id_to_block_table.setdefault(request.request_id, [])
         total_required_blocks = ceil(
-            (request.num_computed_tokens + num_scheduled_tokens)
+            (request.num_computed_tokens + request.num_scheduled_tokens)
             / self._block_size_tokens
         )
         num_new_blocks = max(0, total_required_blocks - len(block_table))
@@ -71,7 +105,7 @@ class KVCacheManager:
         block_table.extend(self._allocate_blocks(num_new_blocks))
 
         start_position = request.num_computed_tokens
-        end_position = start_position + num_scheduled_tokens
+        end_position = start_position + request.num_scheduled_tokens
         slot_mapping: SlotMapping = []
         for position in range(start_position, end_position):
             logical_block_id = position // self._block_size_tokens

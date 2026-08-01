@@ -103,7 +103,7 @@ def test_continuous_batch_admits_new_request_while_first_decodes(make_config) ->
             self.calls.append(scheduled_work)
             return torch.arange(
                 20,
-                20 + len(scheduled_work.running_requests),
+                20 + len(scheduled_work.requests),
             )
 
     cache_manager = KVCacheManager(
@@ -123,9 +123,9 @@ def test_continuous_batch_admits_new_request_while_first_decodes(make_config) ->
     engine.step()
 
     second_batch = model_runner.calls[1]
-    assert second_batch.running_requests == [first_request, second_request]
+    assert second_batch.requests == [first_request, second_request]
     assert second_batch.block_tables == [[0], [1]]
-    assert second_batch.batched_slot_mapping == [2, 4, 5]
+    assert second_batch.slot_mapping == [2, 4, 5]
     assert first_request.output_token_ids == [20, 20]
     assert second_request.output_token_ids == [21]
     assert first_request.status is RequestStatus.FINISHED

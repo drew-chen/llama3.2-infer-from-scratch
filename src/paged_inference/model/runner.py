@@ -3,7 +3,6 @@
 import torch
 
 from paged_inference.config import EngineConfig
-from paged_inference.engine.request import EngineRequest
 from paged_inference.engine.scheduler import ScheduledWork
 from paged_inference.kernel.paged_attention import AttentionMetadata
 from paged_inference.model.layers import Sampler
@@ -78,7 +77,7 @@ class ModelRunner:
         one greedily sampled token ID per request as ``[num_requests]``.
         """
 
-        requests = scheduled_work.running_requests
+        requests = scheduled_work.requests
         if not requests:
             raise ValueError("scheduled work must contain at least one request")
         if len(scheduled_work.block_tables) != len(requests):
@@ -93,9 +92,8 @@ class ModelRunner:
         # request into one structure-of-arrays model input. Query offsets retain
         # the request boundaries after flattening.
         for request in requests:
-            scheduled_token_ids = self._get_scheduled_token_ids(request)
-            num_scheduled_tokens = len(scheduled_token_ids)
-            input_ids.extend(scheduled_token_ids)
+            num_scheduled_tokens = request.num_scheduled_tokens
+            input_ids.extend(request.scheduled_token_ids)
             positions.extend(
                 range(
                     request.num_computed_tokens,
@@ -105,9 +103,11 @@ class ModelRunner:
             query_start_locations.append(
                 query_start_locations[-1] + num_scheduled_tokens
             )
-            sequence_lengths.append(request.num_computed_tokens + num_scheduled_tokens)
+            sequence_lengths.append(
+                request.num_computed_tokens + num_scheduled_tokens
+            )
 
-        if len(scheduled_work.batched_slot_mapping) != len(input_ids):
+        if len(scheduled_work.slot_mapping) != len(input_ids):
             raise ValueError("slot mapping must contain one slot per scheduled token")
 
         max_num_blocks = max(map(len, scheduled_work.block_tables))
@@ -134,7 +134,7 @@ class ModelRunner:
                 dtype=torch.long,
             ),
             slot_mapping=torch.tensor(
-                scheduled_work.batched_slot_mapping,
+                scheduled_work.slot_mapping,
                 device=self._device,
                 dtype=torch.long,
             ),
@@ -157,13 +157,3 @@ class ModelRunner:
         # This educational implementation supports greedy decoding only.
         temperatures = torch.zeros(len(requests), device=logits.device)
         return self._sampler(logits, temperatures)
-
-    @staticmethod
-    def _get_scheduled_token_ids(request: EngineRequest) -> list[int]:
-        """Return tokens whose K/V vectors must be computed in this step."""
-
-        if request.is_prefill:
-            return request.prompt_token_ids[request.num_computed_tokens :]
-        if not request.output_token_ids:
-            raise ValueError("decode requests must contain a generated token")
-        return [request.output_token_ids[-1]]
