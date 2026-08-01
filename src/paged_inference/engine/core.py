@@ -1,7 +1,9 @@
 """Coordinate scheduling, model execution, and request-state updates."""
 
-from paged_inference.engine.request import EngineRequest
-from paged_inference.engine.scheduler import Scheduler
+import torch
+
+from paged_inference.engine.request import EngineRequest, RequestStatus
+from paged_inference.engine.scheduler import ScheduledWork, Scheduler
 from paged_inference.model.runner import ModelRunner
 
 
@@ -33,16 +35,33 @@ class EngineCore:
         model_output = self._execute_model(scheduler_output)
         self._update_request_state(scheduler_output, model_output)
 
-    def _execute_model(self, scheduler_output: object | None) -> object | None:
+    def _execute_model(self, scheduler_output: ScheduledWork) -> torch.Tensor:
         """Execute the model for the work selected by the scheduler."""
 
-        pass
+        if self._model_runner is None:
+            raise RuntimeError("EngineCore requires a ModelRunner to execute work")
+        return self._model_runner.run(scheduler_output)
 
     def _update_request_state(
         self,
-        scheduler_output: object | None,
-        model_output: object | None,
+        scheduler_output: ScheduledWork,
+        model_output: torch.Tensor,
     ) -> None:
         """Apply model results to scheduled requests."""
 
-        pass
+        requests = scheduler_output.running_requests
+        if model_output.shape != (len(requests),):
+            raise ValueError("model output must contain one token ID per request")
+
+        for request, output_token_id in zip(requests, model_output.tolist()):
+            num_scheduled_tokens = (
+                len(request.prompt_token_ids) - request.num_computed_tokens
+                if request.is_prefill
+                else 1
+            )
+            request.num_computed_tokens += num_scheduled_tokens
+            request.output_token_ids.append(output_token_id)
+
+            if len(request.output_token_ids) >= request.max_new_tokens:
+                request.status = RequestStatus.FINISHED
+                self._scheduler.finish_request(request)

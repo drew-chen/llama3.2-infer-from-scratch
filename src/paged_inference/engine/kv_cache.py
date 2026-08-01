@@ -58,16 +58,12 @@ class KVCacheManager:
             else 1
         )
 
-        block_table = self._request_id_to_block_table.setdefault(
-            request.request_id, []
-        )
+        block_table = self._request_id_to_block_table.setdefault(request.request_id, [])
         total_required_blocks = ceil(
             (request.num_computed_tokens + num_scheduled_tokens)
             / self._block_size_tokens
         )
-        num_new_blocks = max(
-            0, total_required_blocks - len(block_table)
-        )
+        num_new_blocks = max(0, total_required_blocks - len(block_table))
 
         if not self._can_allocate_blocks(num_new_blocks):
             return None
@@ -91,6 +87,11 @@ class KVCacheManager:
         """Return a copy of the request's logical-to-physical block table."""
 
         return self._request_id_to_block_table[request_id].copy()
+
+    def free(self, request_id: uuid.UUID) -> None:
+        """Return all physical blocks owned by a completed request."""
+
+        self._physical_free_list.extend(self._request_id_to_block_table.pop(request_id))
 
     def _can_allocate_blocks(self, num_blocks: int) -> bool:
         return len(self._physical_free_list) >= num_blocks
