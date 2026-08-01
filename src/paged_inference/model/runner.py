@@ -1,5 +1,7 @@
 """Prepare scheduled batches and execute model forward passes."""
 
+from pathlib import Path
+
 import torch
 
 from paged_inference.config import EngineConfig
@@ -7,6 +9,7 @@ from paged_inference.engine.scheduler import ScheduledWork
 from paged_inference.kernel.paged_attention import AttentionMetadata
 from paged_inference.model.layers import Sampler
 from paged_inference.model.llama import LlamaForCausalLM
+from paged_inference.model.loader import load_hf_safetensors
 
 
 class ModelRunner:
@@ -17,6 +20,7 @@ class ModelRunner:
         config: EngineConfig,
         num_kv_blocks: int,
         device: torch.device | str = "cuda",
+        model_path: str | Path | None = None,
     ) -> None:
         if num_kv_blocks <= 0:
             raise ValueError("num_kv_blocks must be positive")
@@ -25,14 +29,13 @@ class ModelRunner:
         self._num_kv_blocks = num_kv_blocks
         self._device = torch.device(device)
         model_config = config.model_config
-        self._model = (
-            LlamaForCausalLM(model_config)
-            .to(
-                device=self._device,
-                dtype=model_config.dtype or torch.get_default_dtype(),
-            )
-            .eval()
-        )
+        model = LlamaForCausalLM(model_config)
+        if model_path is not None:
+            load_hf_safetensors(model, model_path)
+        self._model = model.to(
+            device=self._device,
+            dtype=model_config.dtype or torch.get_default_dtype(),
+        ).eval()
         self._sampler = Sampler()
 
         # Uninitialized storage is safe because attention may read only slots
