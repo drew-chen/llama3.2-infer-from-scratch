@@ -1,4 +1,4 @@
-"""Implement Llama's grouped-query attention projections and RoPE."""
+"""Implement Llama grouped-query attention with a paged KV cache."""
 
 import torch
 from torch import nn
@@ -9,31 +9,7 @@ from paged_inference.kernel.paged_attention import (
     paged_attention,
     write_to_paged_cache,
 )
-
-
-def _rotate_half(hidden_states: torch.Tensor) -> torch.Tensor:
-    """Rotate pairs represented by the two halves of the head dimension."""
-
-    first_half, second_half = hidden_states.chunk(2, dim=-1)
-    return torch.cat((-second_half, first_half), dim=-1)
-
-
-def _apply_rotary_embedding(
-    queries: torch.Tensor,
-    keys: torch.Tensor,
-    position_embeddings: tuple[torch.Tensor, torch.Tensor],
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply ``[num_tokens, head_dim]`` cosine and sine values to Q and K."""
-
-    cos, sin = position_embeddings
-    cos = cos.unsqueeze(1).to(dtype=queries.dtype)
-    sin = sin.unsqueeze(1).to(dtype=queries.dtype)
-    # This is a 2D rotation of each paired feature by its position-dependent
-    # angle; applying it to both Q and K makes their dot product relative.
-    return (
-        queries * cos + _rotate_half(queries) * sin,
-        keys * cos + _rotate_half(keys) * sin,
-    )
+from paged_inference.model.layers.rotary_embedding import apply_rotary_embedding
 
 
 class LlamaAttention(nn.Module):
@@ -95,7 +71,11 @@ class LlamaAttention(nn.Module):
         values = self.v_proj(hidden_states).view(
             num_tokens, self.num_key_value_heads, self.head_dim
         )
-        queries, keys = _apply_rotary_embedding(queries, keys, position_embeddings)
+        queries, keys = apply_rotary_embedding(
+            queries,
+            keys,
+            position_embeddings,
+        )
 
         key_cache = layer_kv_cache[:, 0]
         value_cache = layer_kv_cache[:, 1]
