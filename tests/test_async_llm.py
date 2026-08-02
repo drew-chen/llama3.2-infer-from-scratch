@@ -13,6 +13,7 @@ from paged_inference.config import EngineConfig
 from paged_inference.engine.output import EngineOutput
 from paged_inference.engine.request import EngineRequest
 from paged_inference.model.llama import LlamaForCausalLM
+from paged_inference.output_processor import OutputProcessor
 
 
 def make_request() -> EngineRequest:
@@ -110,6 +111,7 @@ def test_constructs_engine_config_and_cache_from_model_path(tmp_path: Path) -> N
         tmp_path,
         kv_cache_memory_bytes=3 * kv_block_size_bytes + 100,
         device="cpu",
+        output_processor=OutputProcessor(),
     )
 
     assert llm.engine_config is not None
@@ -126,11 +128,48 @@ def test_constructs_engine_config_and_cache_from_model_path(tmp_path: Path) -> N
         )
 
 
+def test_loads_matching_tokenizer_for_output_processing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_model_config(tmp_path)
+    write_model_weights(tmp_path)
+    loaded_paths: list[str | Path] = []
+
+    class StubTokenizer:
+        def decode(
+            self,
+            token_ids: list[int],
+            *,
+            skip_special_tokens: bool,
+            clean_up_tokenization_spaces: bool,
+        ) -> str:
+            return ""
+
+    def load_tokenizer(model_path: str | Path) -> StubTokenizer:
+        loaded_paths.append(model_path)
+        return StubTokenizer()
+
+    monkeypatch.setattr(
+        "paged_inference.async_llm.AutoTokenizer.from_pretrained",
+        load_tokenizer,
+    )
+
+    AsyncLLM(tmp_path, kv_cache_memory_bytes=4096, device="cpu")
+
+    assert loaded_paths == [tmp_path]
+
+
 def test_rejects_cache_budget_smaller_than_one_block(tmp_path: Path) -> None:
     write_model_config(tmp_path)
 
     with pytest.raises(ValueError, match="fit at least one physical block"):
-        AsyncLLM(tmp_path, kv_cache_memory_bytes=4095, device="cpu")
+        AsyncLLM(
+            tmp_path,
+            kv_cache_memory_bytes=4095,
+            device="cpu",
+            output_processor=OutputProcessor(),
+        )
 
 
 def test_routes_engine_outputs_to_request_queue() -> None:
@@ -185,6 +224,7 @@ def test_runs_local_checkpoint_to_finished_async_output(tmp_path: Path) -> None:
             tmp_path,
             kv_cache_memory_bytes=4096,
             device="cpu",
+            output_processor=OutputProcessor(),
         )
         request = EngineRequest(
             request_id=uuid.uuid4(),

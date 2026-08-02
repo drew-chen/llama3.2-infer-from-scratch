@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import torch
+from transformers import AutoTokenizer
 
 from paged_inference.config import EngineConfig
 from paged_inference.engine.core import EngineCore
@@ -85,7 +86,13 @@ class AsyncLLM:
                 eos_token_ids=eos_token_ids,
             )
 
-        self._output_processor = output_processor or OutputProcessor()
+        if output_processor is not None:
+            self._output_processor = output_processor
+        elif model_path is not None:
+            tokenizer = AutoTokenizer.from_pretrained(model_path)
+            self._output_processor = OutputProcessor(tokenizer)
+        else:
+            self._output_processor = OutputProcessor()
         self._request_output_queues: dict[uuid.UUID, asyncio.Queue[RequestOutput]] = {}
         self._request_added_event = asyncio.Event()
 
