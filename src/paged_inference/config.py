@@ -57,8 +57,7 @@ class EngineConfig:
         model_config = AutoConfig.from_pretrained(model_path)
         if not isinstance(model_config, LlamaConfig):
             raise TypeError(
-                "only Llama models are supported, got "
-                f"{type(model_config).__name__}"
+                f"only Llama models are supported, got {type(model_config).__name__}"
             )
 
         if max_context_length > model_config.max_position_embeddings:

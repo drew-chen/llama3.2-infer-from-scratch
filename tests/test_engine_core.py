@@ -1,9 +1,11 @@
 import uuid
 
+import pytest
 import torch
 
 from paged_inference.engine.core import EngineCore
 from paged_inference.engine.kv_cache import KVCacheManager
+from paged_inference.engine.output import EngineOutput
 from paged_inference.engine.request import EngineRequest, RequestStatus
 from paged_inference.engine.scheduler import ScheduledWork, Scheduler
 
@@ -76,19 +78,21 @@ def test_runs_request_to_completion_and_reuses_freed_cache(make_config) -> None:
     request.max_new_tokens = 2
 
     engine.add_request(request)
-    engine.step()
+    outputs = engine.step()
 
     assert request.status is RequestStatus.RUNNING
     assert request.num_computed_tokens == 2
     assert request.output_token_ids == [11]
-    assert model_runner.calls[0].batched_slot_mapping == [0, 1]
+    assert model_runner.calls[0].slot_mapping == [0, 1]
+    assert outputs == [EngineOutput(request.request_id, token_id=11, finished=False)]
 
-    engine.step()
+    outputs = engine.step()
 
     assert request.status is RequestStatus.FINISHED
     assert request.num_computed_tokens == 3
     assert request.output_token_ids == [11, 12]
     assert not engine.has_work()
+    assert outputs == [EngineOutput(request.request_id, token_id=12, finished=True)]
 
     next_request = make_request()
     assert cache_manager.allocate_slots(next_request) == [0, 1]
@@ -130,3 +134,37 @@ def test_continuous_batch_admits_new_request_while_first_decodes(make_config) ->
     assert second_request.output_token_ids == [21]
     assert first_request.status is RequestStatus.FINISHED
     assert second_request.status is RequestStatus.FINISHED
+
+
+def test_stops_request_on_eos_token(make_config) -> None:
+    class StubModelRunner:
+        def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
+            return torch.tensor([2])
+
+    cache_manager = KVCacheManager(make_config(), num_kv_blocks=1)
+    request = make_request()
+    engine = EngineCore(
+        Scheduler(cache_manager),
+        StubModelRunner(),
+        eos_token_ids={2},
+    )
+
+    engine.add_request(request)
+    outputs = engine.step()
+
+    assert outputs == [EngineOutput(request.request_id, token_id=2, finished=True)]
+    assert request.status is RequestStatus.FINISHED
+
+
+def test_rejects_request_that_can_never_fit_cache(make_config) -> None:
+    scheduler = Scheduler(
+        KVCacheManager(
+            make_config(kv_block_size_tokens=2),
+            num_kv_blocks=2,
+        )
+    )
+    request = make_request()
+    request.max_new_tokens = 4
+
+    with pytest.raises(ValueError, match="can never fit"):
+        scheduler.add_request(request)
