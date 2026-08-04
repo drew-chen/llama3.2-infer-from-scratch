@@ -36,22 +36,42 @@ class EngineRequest:
 
     @property
     def is_prefill(self) -> bool:
+        """Return whether some prompt tokens still need KV computation."""
+
         return self.num_computed_tokens < len(self.prompt_token_ids)
 
     @property
-    def num_scheduled_tokens(self) -> int:
-        """Return the token count for this implementation's next model step."""
+    def token_ids(self) -> list[int]:
+        """Return the prompt followed by every generated token."""
 
-        if self.is_prefill:
-            return len(self.prompt_token_ids) - self.num_computed_tokens
-        return 1
+        return [*self.prompt_token_ids, *self.output_token_ids]
+
+    @property
+    def num_scheduled_tokens(self) -> int:
+        """Return how many tokens need KV computation in the next step.
+
+        This is the number of remaining prompt tokens during prefill, one during
+        ordinary decode, or the full token-history length after recompute
+        preemption.
+        """
+
+        num_tokens = (
+            len(self.prompt_token_ids)
+            + len(self.output_token_ids)
+            - self.num_computed_tokens
+        )
+        if num_tokens <= 0:
+            raise ValueError("request must contain at least one uncomputed token")
+        return num_tokens
 
     @property
     def scheduled_token_ids(self) -> list[int]:
-        """Return the remaining prompt or newest token for the next model step."""
+        """Return tokens whose KV state must be computed in the next step.
 
-        if self.is_prefill:
-            return self.prompt_token_ids[self.num_computed_tokens :]
-        if not self.output_token_ids:
-            raise ValueError("decode requests must contain a generated token")
-        return [self.output_token_ids[-1]]
+        After preemption, ``num_computed_tokens`` is reset so the prompt and
+        generated-token history are returned for KV-cache recomputation.
+        """
+
+        token_ids = self.token_ids
+        end_position = self.num_computed_tokens + self.num_scheduled_tokens
+        return token_ids[self.num_computed_tokens : end_position]

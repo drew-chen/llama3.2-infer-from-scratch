@@ -168,3 +168,53 @@ def test_rejects_request_that_can_never_fit_cache(make_config) -> None:
 
     with pytest.raises(ValueError, match="can never fit"):
         scheduler.add_request(request)
+
+
+def test_preempts_and_recomputes_request_when_cache_cannot_grow(
+    make_config,
+) -> None:
+    class StubModelRunner:
+        def __init__(self) -> None:
+            self.scheduled_token_ids: list[list[list[int]]] = []
+
+        def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
+            self.scheduled_token_ids.append(
+                [request.scheduled_token_ids for request in scheduled_work.requests]
+            )
+            start_token_id = 10 + len(self.scheduled_token_ids)
+            return torch.arange(
+                start_token_id,
+                start_token_id + len(scheduled_work.requests),
+            )
+
+    cache_manager = KVCacheManager(
+        make_config(kv_block_size_tokens=2),
+        num_kv_blocks=2,
+    )
+    model_runner = StubModelRunner()
+    engine = EngineCore(Scheduler(cache_manager), model_runner)
+    first_request = make_request()
+    second_request = make_request()
+    first_request.max_new_tokens = 2
+    second_request.max_new_tokens = 2
+    engine.add_request(first_request)
+    engine.add_request(second_request)
+
+    engine.step()
+    engine.step()
+
+    assert first_request.status is RequestStatus.WAITING
+    assert first_request.num_computed_tokens == 0
+    assert first_request.output_token_ids == [11]
+    assert second_request.status is RequestStatus.FINISHED
+
+    engine.step()
+
+    assert model_runner.scheduled_token_ids == [
+        [[1, 2], [1, 2]],
+        [[12]],
+        [[1, 2, 11]],
+    ]
+    assert first_request.status is RequestStatus.FINISHED
+    assert first_request.output_token_ids == [11, 13]
+    assert not engine.has_work()

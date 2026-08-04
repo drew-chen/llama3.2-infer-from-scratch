@@ -36,10 +36,12 @@ def test_allocate_slots_reuses_then_extends_blocks_during_decode(
     manager.allocate_slots(request)
 
     request.num_computed_tokens = 6
+    request.output_token_ids = [20]
     assert manager.allocate_slots(request) == [6]
     assert manager.get_block_table(request.request_id) == [0, 1]
 
     request.num_computed_tokens = 8
+    request.output_token_ids = [20, 21, 22]
     assert manager.allocate_slots(request) == [8]
     assert manager.get_block_table(request.request_id) == [0, 1, 2]
 

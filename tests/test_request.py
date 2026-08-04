@@ -42,7 +42,7 @@ def test_decode_schedules_newest_output_token() -> None:
         prompt_token_ids=[10, 11],
         max_new_tokens=2,
         output_token_ids=[20, 21],
-        num_computed_tokens=2,
+        num_computed_tokens=3,
     )
 
     assert request.num_scheduled_tokens == 1
@@ -57,5 +57,18 @@ def test_decode_requires_an_output_token() -> None:
         num_computed_tokens=1,
     )
 
-    with pytest.raises(ValueError, match="must contain a generated token"):
+    with pytest.raises(ValueError, match="at least one uncomputed token"):
         _ = request.scheduled_token_ids
+
+
+def test_preempted_request_schedules_its_full_token_history() -> None:
+    request = EngineRequest(
+        request_id=uuid.uuid4(),
+        prompt_token_ids=[10, 11],
+        max_new_tokens=3,
+        output_token_ids=[20, 21],
+        num_computed_tokens=0,
+    )
+
+    assert request.num_scheduled_tokens == 4
+    assert request.scheduled_token_ids == [10, 11, 20, 21]
