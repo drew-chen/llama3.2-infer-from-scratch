@@ -13,19 +13,17 @@ type SlotMapping = list[int]
 
 
 class KVCacheManager:
-    """
-    Manage CPU-side allocation metadata for the paged KV cache.
+    """Track which physical KV-cache blocks belong to each request.
 
-    Assign physical block IDs from the shared pool and maintain each request's
-    block table, which maps logical block indices to physical block IDs. The
-    ModelRunner owns the GPU cache tensors and uses the resulting block tables
-    and slot mappings to access them.
+    Each request has a block table that maps its logical block indices to
+    physical block IDs from a shared pool. The model runner owns the actual GPU
+    tensors and uses block tables to read cached history and slot mappings to
+    write newly computed K/V vectors.
 
-    The KV cache is split by layer, and each layer is further split into
-    physical blocks. Block allocation is not tracked separately by layer
-    because every request uses the corresponding block index across all
-    layers. The allocator therefore identifies an allocation by block ID
-    rather than by (layer, block ID).
+    The GPU cache has a separate block axis inside every layer. One allocated
+    block ID selects the corresponding token page in every layer, so this
+    CPU-side allocator assigns block IDs rather than separate
+    ``(layer, block_id)`` pairs.
     """
 
     def __init__(self, config: EngineConfig, num_kv_blocks: int) -> None:
@@ -78,19 +76,15 @@ class KVCacheManager:
         return ceil(num_tokens / self._block_size_tokens) <= self._num_kv_blocks
 
     def allocate_slots(self, request: EngineRequest) -> SlotMapping | None:
-        """
-        Assign any additional physical KV-cache blocks needed for the tokens
-        scheduled in this engine step.
+        """Ensure that a request has enough blocks for its scheduled tokens.
 
-        Previously computed tokens retain their existing blocks. Their count is
-        used only to determine the scheduled tokens' positions and the request's
-        required total cache capacity.
+        Existing KV entries keep their current blocks. On first prefill, the
+        scheduled tokens are the full prompt. During normal decode, the scheduled
+        token is the latest generated token. After preemption, they are the full
+        prompt-and-output history needed to rebuild the request's KV cache.
 
-        In this implementation, prefill schedules the entire prompt and decode
-        schedules one token.
-
-        Return the slot mapping for only the tokens scheduled in this step.
-        Return None if the additional required blocks cannot be assigned.
+        Return one physical cache slot for each scheduled token. Return ``None``
+        when the required additional blocks are not currently available.
         """
         block_table = self._request_id_to_block_table.setdefault(request.request_id, [])
         total_required_blocks = ceil(

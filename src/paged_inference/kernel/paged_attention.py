@@ -14,8 +14,9 @@ class AttentionMetadata:
     sequence to a physical cache block. In contrast, ``slot_mapping`` is only
     for the new K/V vectors computed in the current forward pass: it contains
     one physical write location per scheduled token and no entries for
-    previously cached tokens. That normally means all prompt tokens during
-    prefill and only the newest token during decode.
+    previously cached tokens. During first prefill this normally covers the full
+    prompt; during decode it covers the latest generated token; after preemption
+    it covers the full token history being recomputed.
 
     Shapes:
         query_start_locations: [num_requests + 1]

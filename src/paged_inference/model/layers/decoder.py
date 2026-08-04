@@ -10,7 +10,7 @@ from paged_inference.model.layers.mlp import LlamaMLP
 
 
 class LlamaDecoderLayer(nn.Module):
-    """Apply one attention, MLP, normalization, and residual block."""
+    """Apply one pre-normalized attention and MLP layer with residual connections."""
 
     def __init__(self, config: LlamaConfig) -> None:
         super().__init__()

@@ -71,13 +71,16 @@ class ModelRunner:
 
     @torch.inference_mode()
     def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
-        """Prepare and run one continuous batch.
+        """Prepare and execute one continuous batch.
 
-        Prefill contributes the request's remaining prompt tokens; decode
-        contributes its newest generated token. The resulting ``input_ids``,
-        ``positions``, and slot mapping have shape ``[num_scheduled_tokens]``.
-        Block tables are padded to ``[num_requests, max_num_blocks]``. Return
-        one greedily sampled token ID per request as ``[num_requests]``.
+        Each request contributes every token whose KV state is missing: the full
+        prompt on its first prefill, the latest generated token during normal
+        decode, or its full prompt-and-output history after recompute preemption.
+
+        Tokens from all requests are flattened into ``input_ids``, ``positions``,
+        and ``slot_mapping``, each with shape ``[num_scheduled_tokens]``. Block
+        tables are padded to ``[num_requests, max_num_blocks]``. Return one
+        sampled token ID per request with shape ``[num_requests]``.
         """
 
         requests = scheduled_work.requests

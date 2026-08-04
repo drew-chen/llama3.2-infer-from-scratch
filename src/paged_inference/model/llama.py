@@ -9,10 +9,11 @@ from paged_inference.model.layers import LlamaDecoderLayer, LlamaRotaryEmbedding
 
 
 class LlamaForCausalLM(nn.Module):
-    """Build the Llama 3.2 decoder-only transformer module graph.
+    """Build the decoder-only Llama model used for causal generation.
 
-    The runner flattens scheduled tokens across requests before invoking the
-    model. Only the final hidden state for each request is projected to logits.
+    The runner flattens scheduled tokens from all requests into one batch. After
+    the decoder layers, only each request's last scheduled token is projected to
+    vocabulary logits for next-token sampling.
     """
 
     def __init__(self, config: LlamaConfig) -> None:

@@ -59,9 +59,9 @@ def load_hf_safetensors(
     module. The output ``lm_head`` already has the same name. Both a single
     ``model.safetensors`` file and an indexed, sharded checkpoint are supported.
 
-    Tied checkpoints commonly store only ``model.embed_tokens.weight``. When
-    this model ties its embedding and output weights, that one tensor satisfies
-    both local parameter names because they refer to the same parameter.
+    When input and output embeddings are tied, a checkpoint may contain only
+    ``model.embed_tokens.weight``. The local embedding and LM-head names refer to
+    the same parameter, so the one stored tensor satisfies both names.
     """
 
     checkpoint_state: dict[str, torch.Tensor] = {}

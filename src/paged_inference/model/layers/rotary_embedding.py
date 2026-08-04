@@ -8,7 +8,7 @@ from transformers import LlamaConfig
 
 
 def _rotate_half(hidden_states: torch.Tensor) -> torch.Tensor:
-    """Rotate pairs represented by the two halves of the head dimension."""
+    """Transform ``[x1, x2]`` into ``[-x2, x1]`` along the head dimension."""
 
     first_half, second_half = hidden_states.chunk(2, dim=-1)
     return torch.cat((-second_half, first_half), dim=-1)
@@ -19,7 +19,7 @@ def apply_rotary_embedding(
     keys: torch.Tensor,
     position_embeddings: tuple[torch.Tensor, torch.Tensor],
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply ``[num_tokens, head_dim]`` cosine and sine values to Q and K."""
+    """Rotate Q and K using the cosine and sine values for each token position."""
 
     cos, sin = position_embeddings
     cos = cos.unsqueeze(1).to(dtype=queries.dtype)
@@ -33,7 +33,7 @@ def apply_rotary_embedding(
 
 
 class LlamaRotaryEmbedding(nn.Module):
-    """Generate Llama rotary embeddings for flattened token positions."""
+    """Generate the position-dependent cosine and sine used to rotate Q and K."""
 
     def __init__(self, config: LlamaConfig) -> None:
         super().__init__()
@@ -58,6 +58,8 @@ class LlamaRotaryEmbedding(nn.Module):
         frequencies: torch.Tensor,
         rope_scaling: dict[str, object],
     ) -> torch.Tensor:
+        """Apply Llama 3's wavelength-dependent scaling to base RoPE frequencies."""
+
         rope_type = rope_scaling.get(
             "rope_type",
             rope_scaling.get("type", "default"),

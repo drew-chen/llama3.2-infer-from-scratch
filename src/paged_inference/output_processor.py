@@ -22,7 +22,7 @@ class TokenDecoder(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class RequestOutput:
-    """One token result and the request's generated text so far."""
+    """One generated-token event, optionally with cumulative decoded text."""
 
     request_id: uuid.UUID
     token_id: int
@@ -31,11 +31,12 @@ class RequestOutput:
 
 
 class OutputProcessor:
-    """Decode each request's generated tokens into user-facing text.
+    """Decode generated token IDs independently for each request.
 
-    This reference implementation re-decodes the generated sequence after each
-    token. A production implementation would use an incremental tokenizer decoder
-    to avoid work that grows with sequence length.
+    This reference implementation re-decodes a request's complete generated
+    sequence after every token and returns the cumulative text. Production
+    engines generally use incremental detokenization to avoid work that grows
+    with sequence length.
     """
 
     def __init__(self, tokenizer: TokenDecoder | None = None) -> None:
