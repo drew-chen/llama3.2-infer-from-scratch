@@ -6,7 +6,7 @@ import torch
 
 from paged_inference.config import EngineConfig
 from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.kernel.paged_attention import AttentionMetadata
+from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
 from paged_inference.model.layers import Sampler
 from paged_inference.model.llama import LlamaForCausalLM
 from paged_inference.model.loader import load_hf_safetensors
@@ -21,6 +21,7 @@ class ModelRunner:
         num_kv_blocks: int,
         device: torch.device | str = "cuda",
         model_path: str | Path | None = None,
+        attention_backend: AttentionBackend = "auto",
     ) -> None:
         if num_kv_blocks <= 0:
             raise ValueError("num_kv_blocks must be positive")
@@ -29,7 +30,7 @@ class ModelRunner:
         self._num_kv_blocks = num_kv_blocks
         self._device = torch.device(device)
         model_config = config.model_config
-        model = LlamaForCausalLM(model_config)
+        model = LlamaForCausalLM(model_config, attention_backend)
         if model_path is not None:
             load_hf_safetensors(model, model_path)
         self._model = model.to(
@@ -109,9 +110,7 @@ class ModelRunner:
             query_start_locations.append(
                 query_start_locations[-1] + num_scheduled_tokens
             )
-            sequence_lengths.append(
-                request.num_computed_tokens + num_scheduled_tokens
-            )
+            sequence_lengths.append(request.num_computed_tokens + num_scheduled_tokens)
 
         if len(scheduled_work.slot_mapping) != len(input_ids):
             raise ValueError("slot mapping must contain one slot per scheduled token")

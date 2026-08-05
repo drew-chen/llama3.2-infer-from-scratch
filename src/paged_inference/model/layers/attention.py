@@ -5,8 +5,9 @@ from torch import nn
 from transformers import LlamaConfig
 
 from paged_inference.kernel.paged_attention import (
+    AttentionBackend,
     AttentionMetadata,
-    paged_attention,
+    attention,
     write_to_paged_cache,
 )
 from paged_inference.model.layers.rotary_embedding import apply_rotary_embedding
@@ -15,11 +16,14 @@ from paged_inference.model.layers.rotary_embedding import apply_rotary_embedding
 class LlamaAttention(nn.Module):
     """Run Llama grouped-query attention using a paged KV cache."""
 
-    def __init__(self, config: LlamaConfig) -> None:
+    def __init__(
+        self, config: LlamaConfig, attention_backend: AttentionBackend = "auto"
+    ) -> None:
         super().__init__()
         self.num_attention_heads = config.num_attention_heads
         self.num_key_value_heads = config.num_key_value_heads
         self.head_dim = config.head_dim
+        self.attention_backend = attention_backend
 
         query_size = config.num_attention_heads * config.head_dim
         key_value_size = config.num_key_value_heads * config.head_dim
@@ -48,9 +52,9 @@ class LlamaAttention(nn.Module):
 
         The projections produce K/V vectors only for the tokens scheduled in
         this step. Those vectors are written to ``layer_kv_cache`` before
-        attention so each query can attend to itself. The paged-attention
-        operation then reads the request's complete history using its block
-        table; previously cached slots are not rewritten.
+        attention so each query can attend to itself. Prefill and recomputation
+        use the new dense Q/K/V tensors directly with causal SDPA. Decode reads
+        the complete cached history through the request's block table.
 
         Shapes:
             hidden_states: ``[num_tokens, hidden_size]``
@@ -86,11 +90,14 @@ class LlamaAttention(nn.Module):
             value_cache,
             metadata.slot_mapping,
         )
-        output = paged_attention(
+        output = attention(
             queries,
+            keys,
+            values,
             positions,
             key_cache,
             value_cache,
             metadata,
+            backend=self.attention_backend,
         )
         return self.o_proj(output.flatten(1))

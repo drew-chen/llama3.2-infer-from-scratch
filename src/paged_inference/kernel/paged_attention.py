@@ -1,6 +1,7 @@
 """Provide a readable PyTorch reference implementation of paged attention."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
 from torch.nn import functional as F
@@ -73,19 +74,20 @@ def write_to_paged_cache(
     value_cache[physical_blocks, :, block_offsets, :] = values.to(value_cache.dtype)
 
 
-def paged_attention(
+AttentionBackend = Literal["auto", "pytorch", "triton"]
+
+
+def paged_attention_torch(
     queries: torch.Tensor,
     positions: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
     metadata: AttentionMetadata,
 ) -> torch.Tensor:
-    """Attend each request's queries to its paged causal K/V history.
+    """Attend one decode token per request to its paged K/V history.
 
-    The queries contain only tokens scheduled in the current step. The block
-    tables identify all cached tokens in each request, including both earlier
-    tokens and the current tokens written immediately before this function is
-    called.
+    The block tables identify all cached tokens in each request, including the
+    decode token written immediately before this function is called.
 
     This readable PyTorch implementation loops over requests and materializes
     each request's paged K/V history as dense tensors before calling scaled
@@ -98,6 +100,14 @@ def paged_attention(
         value_cache: ``[num_blocks, num_kv_heads, block_size, head_dim]``
         output: ``[num_scheduled_tokens, num_attention_heads, head_dim]``
     """
+
+    query_counts = (
+        metadata.query_start_locations[1:] - metadata.query_start_locations[:-1]
+    )
+    if queries.shape[0] != metadata.sequence_lengths.numel() or not torch.all(
+        query_counts == 1
+    ):
+        raise ValueError("paged attention accepts exactly one decode token per request")
 
     output = torch.empty_like(queries)
     block_size = key_cache.shape[2]
@@ -138,25 +148,179 @@ def paged_attention(
             :,
         ].to(queries.dtype)
         request_queries = queries[query_start:query_end]
-        query_positions = positions[query_start:query_end]
-        is_full_prefill = request_queries.shape[0] == sequence_length
-        # Full prefill uses SDPA's causal mode. A single decode query is the
-        # newest token and can attend to its entire history without a mask.
-        # Only a future partial/chunked prefill needs an explicit offset mask.
-        causal_mask = None
-        if not is_full_prefill and request_queries.shape[0] > 1:
-            causal_mask = logical_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
         request_output = F.scaled_dot_product_attention(
             request_queries.transpose(0, 1).unsqueeze(0),
             keys.transpose(0, 1).unsqueeze(0),
             values.transpose(0, 1).unsqueeze(0),
-            attn_mask=causal_mask,
             dropout_p=0.0,
-            is_causal=is_full_prefill,
             # Let SDPA map grouped query heads to shared KV heads without an
             # explicit repeat_interleave in the reference implementation.
             enable_gqa=request_queries.shape[1] != keys.shape[1],
         )
         output[query_start:query_end] = request_output.squeeze(0).transpose(0, 1)
+
+    return output
+
+
+def paged_attention(
+    queries: torch.Tensor,
+    positions: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    metadata: AttentionMetadata,
+    backend: AttentionBackend = "auto",
+) -> torch.Tensor:
+    """Run the selected paged-attention backend for decode tokens only.
+
+    Every request must contribute exactly one query. Prefill and recomputation
+    instead use dense SDPA through :func:`attention`.
+    """
+
+    if backend not in ("auto", "pytorch", "triton"):
+        raise ValueError(f"unknown attention backend: {backend}")
+    query_counts = (
+        metadata.query_start_locations[1:] - metadata.query_start_locations[:-1]
+    )
+    if queries.shape[0] != metadata.sequence_lengths.numel() or not torch.all(
+        query_counts == 1
+    ):
+        raise ValueError("paged attention accepts exactly one decode token per request")
+    triton_tensors = (
+        queries,
+        positions,
+        key_cache,
+        value_cache,
+        metadata.query_start_locations,
+        metadata.sequence_lengths,
+        metadata.block_tables,
+    )
+    triton_supported = (
+        queries.is_cuda
+        and all(tensor.device == queries.device for tensor in triton_tensors)
+        and queries.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and queries.shape[-1] <= 256
+        and queries.stride(-1) == 1
+        and key_cache.stride(-1) == 1
+        and value_cache.stride(-1) == 1
+        and queries.shape[1] % key_cache.shape[1] == 0
+    )
+    if backend == "triton" and not triton_supported:
+        raise ValueError(
+            "Triton paged attention requires CUDA tensors with FP16, BF16, or "
+            "FP32 contiguous head vectors, head_dim <= 256, and compatible GQA "
+            "head counts"
+        )
+    if backend == "triton" or (backend == "auto" and triton_supported):
+        from paged_inference.kernel.triton_paged_attention import (
+            triton_paged_attention,
+        )
+
+        return triton_paged_attention(
+            queries,
+            positions,
+            key_cache,
+            value_cache,
+            metadata.query_start_locations,
+            metadata.sequence_lengths,
+            metadata.block_tables,
+        )
+    return paged_attention_torch(
+        queries,
+        positions,
+        key_cache,
+        value_cache,
+        metadata,
+    )
+
+
+def _prefill_attention(
+    queries: torch.Tensor,
+    keys: torch.Tensor,
+    values: torch.Tensor,
+) -> torch.Tensor:
+    """Run causal SDPA directly over one request's newly projected Q/K/V."""
+
+    output = F.scaled_dot_product_attention(
+        queries.transpose(0, 1).unsqueeze(0),
+        keys.transpose(0, 1).unsqueeze(0),
+        values.transpose(0, 1).unsqueeze(0),
+        dropout_p=0.0,
+        is_causal=True,
+        enable_gqa=queries.shape[1] != keys.shape[1],
+    )
+    return output.squeeze(0).transpose(0, 1)
+
+
+def attention(
+    queries: torch.Tensor,
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    metadata: AttentionMetadata,
+    backend: AttentionBackend = "auto",
+) -> torch.Tensor:
+    """Route prefill/recomputation to SDPA and decode to paged attention.
+
+    A continuously batched step may contain both kinds of work. Each full
+    request history uses its freshly projected dense K/V tensors with causal
+    SDPA. One-token request slices are collected into a single decode batch and
+    read their histories from the paged cache.
+    """
+
+    output = torch.empty_like(queries)
+    decode_token_indices: list[int] = []
+    decode_request_indices: list[int] = []
+
+    for request_idx in range(metadata.sequence_lengths.numel()):
+        query_start = int(metadata.query_start_locations[request_idx].item())
+        query_end = int(metadata.query_start_locations[request_idx + 1].item())
+        query_count = query_end - query_start
+        sequence_length = int(metadata.sequence_lengths[request_idx].item())
+
+        if query_count == sequence_length:
+            output[query_start:query_end] = _prefill_attention(
+                queries[query_start:query_end],
+                keys[query_start:query_end],
+                values[query_start:query_end],
+            )
+        elif query_count == 1:
+            decode_token_indices.append(query_start)
+            decode_request_indices.append(request_idx)
+        else:
+            raise ValueError(
+                "each request must schedule either its full history for "
+                "prefill/recomputation or one decode token"
+            )
+
+    if decode_token_indices:
+        decode_tokens = torch.tensor(
+            decode_token_indices, dtype=torch.long, device=queries.device
+        )
+        decode_requests = torch.tensor(
+            decode_request_indices,
+            dtype=torch.long,
+            device=metadata.sequence_lengths.device,
+        )
+        num_decode_requests = len(decode_request_indices)
+        decode_metadata = AttentionMetadata(
+            query_start_locations=torch.arange(
+                num_decode_requests + 1,
+                dtype=torch.long,
+                device=metadata.query_start_locations.device,
+            ),
+            sequence_lengths=metadata.sequence_lengths[decode_requests],
+            block_tables=metadata.block_tables[decode_requests],
+            slot_mapping=metadata.slot_mapping.new_empty(0),
+        )
+        output[decode_tokens] = paged_attention(
+            queries[decode_tokens],
+            positions[decode_tokens],
+            key_cache,
+            value_cache,
+            decode_metadata,
+            backend,
+        )
 
     return output

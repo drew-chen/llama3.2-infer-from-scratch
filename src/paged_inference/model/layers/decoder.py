@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from transformers import LlamaConfig
 
-from paged_inference.kernel.paged_attention import AttentionMetadata
+from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
 from paged_inference.model.layers.attention import LlamaAttention
 from paged_inference.model.layers.mlp import LlamaMLP
 
@@ -12,9 +12,11 @@ from paged_inference.model.layers.mlp import LlamaMLP
 class LlamaDecoderLayer(nn.Module):
     """Apply one pre-normalized attention and MLP layer with residual connections."""
 
-    def __init__(self, config: LlamaConfig) -> None:
+    def __init__(
+        self, config: LlamaConfig, attention_backend: AttentionBackend = "auto"
+    ) -> None:
         super().__init__()
-        self.self_attn = LlamaAttention(config)
+        self.self_attn = LlamaAttention(config, attention_backend)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = nn.RMSNorm(
             config.hidden_size,

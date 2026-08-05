@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from transformers import LlamaConfig
 
-from paged_inference.kernel.paged_attention import AttentionMetadata
+from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
 from paged_inference.model.layers import LlamaDecoderLayer, LlamaRotaryEmbedding
 
 
@@ -16,7 +16,9 @@ class LlamaForCausalLM(nn.Module):
     vocabulary logits for next-token sampling.
     """
 
-    def __init__(self, config: LlamaConfig) -> None:
+    def __init__(
+        self, config: LlamaConfig, attention_backend: AttentionBackend = "auto"
+    ) -> None:
         super().__init__()
         if config.hidden_size != config.num_attention_heads * config.head_dim:
             raise ValueError("hidden_size must equal num_attention_heads * head_dim")
@@ -32,7 +34,8 @@ class LlamaForCausalLM(nn.Module):
         )
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.layers = nn.ModuleList(
-            LlamaDecoderLayer(config) for _ in range(config.num_hidden_layers)
+            LlamaDecoderLayer(config, attention_backend)
+            for _ in range(config.num_hidden_layers)
         )
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.lm_head = nn.Linear(
