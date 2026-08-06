@@ -5,7 +5,6 @@ import torch
 
 from paged_inference.engine.core import EngineCore
 from paged_inference.engine.kv_cache import KVCacheManager
-from paged_inference.engine.output import EngineOutput
 from paged_inference.engine.request import EngineRequest, RequestStatus
 from paged_inference.engine.scheduler import ScheduledWork, Scheduler
 
@@ -16,47 +15,6 @@ def make_request() -> EngineRequest:
         prompt_token_ids=[1, 2],
         max_new_tokens=4,
     )
-
-
-def test_engine_core_adds_work_to_scheduler() -> None:
-    engine = EngineCore()
-
-    assert not engine.has_work()
-
-    engine.add_request(make_request())
-
-    assert engine.has_work()
-
-
-def test_engine_core_runs_step_phases_in_order() -> None:
-    calls: list[object] = []
-
-    class TrackingScheduler(Scheduler):
-        def schedule(self) -> object:
-            calls.append("schedule")
-            return "scheduler output"
-
-    class TrackingEngineCore(EngineCore):
-        def _execute_model(self, scheduler_output: object | None) -> object:
-            calls.append(("execute", scheduler_output))
-            return "model output"
-
-        def _update_request_state(
-            self,
-            scheduler_output: object | None,
-            model_output: object | None,
-        ) -> None:
-            calls.append(("update", scheduler_output, model_output))
-
-    engine = TrackingEngineCore(TrackingScheduler())
-
-    engine.step()
-
-    assert calls == [
-        "schedule",
-        ("execute", "scheduler output"),
-        ("update", "scheduler output", "model output"),
-    ]
 
 
 def test_runs_request_to_completion_and_reuses_freed_cache(make_config) -> None:
@@ -78,21 +36,19 @@ def test_runs_request_to_completion_and_reuses_freed_cache(make_config) -> None:
     request.max_new_tokens = 2
 
     engine.add_request(request)
-    outputs = engine.step()
+    engine.step()
 
     assert request.status is RequestStatus.RUNNING
     assert request.num_computed_tokens == 2
     assert request.output_token_ids == [11]
     assert model_runner.calls[0].slot_mapping == [0, 1]
-    assert outputs == [EngineOutput(request.request_id, token_id=11, finished=False)]
 
-    outputs = engine.step()
+    engine.step()
 
     assert request.status is RequestStatus.FINISHED
     assert request.num_computed_tokens == 3
     assert request.output_token_ids == [11, 12]
     assert not engine.has_work()
-    assert outputs == [EngineOutput(request.request_id, token_id=12, finished=True)]
 
     next_request = make_request()
     assert cache_manager.allocate_slots(next_request) == [0, 1]
@@ -150,10 +106,11 @@ def test_stops_request_on_eos_token(make_config) -> None:
     )
 
     engine.add_request(request)
-    outputs = engine.step()
+    engine.step()
 
-    assert outputs == [EngineOutput(request.request_id, token_id=2, finished=True)]
     assert request.status is RequestStatus.FINISHED
+    assert request.output_token_ids == [2]
+    assert not engine.has_work()
 
 
 def test_rejects_request_that_can_never_fit_cache(make_config) -> None:

@@ -10,11 +10,11 @@ class StubTokenizer:
         return [len(word) for word in text.split()]
 
 
-def test_input_processor_uses_default_max_new_tokens() -> None:
-    processor = InputProcessor(StubTokenizer(), default_max_new_tokens=32)
+def test_input_processor_creates_request_state() -> None:
+    processor = InputProcessor(StubTokenizer())
 
     before_process = monotonic()
-    request = processor.process("paged attention")
+    request = processor.process("paged attention", max_new_tokens=32)
     after_process = monotonic()
 
     assert isinstance(request, EngineRequest)
@@ -28,21 +28,10 @@ def test_input_processor_uses_default_max_new_tokens() -> None:
     assert request.request_id.version == 4
 
 
-def test_input_processor_accepts_max_new_tokens_override() -> None:
-    processor = InputProcessor(StubTokenizer(), default_max_new_tokens=32)
-
-    request = processor.process(
-        "hello",
-        max_new_tokens=8,
-    )
-
-    assert request.max_new_tokens == 8
-
-
 def test_input_processor_generates_a_unique_request_id() -> None:
-    processor = InputProcessor(StubTokenizer(), default_max_new_tokens=32)
+    processor = InputProcessor(StubTokenizer())
 
-    first = processor.process("one")
-    second = processor.process("two")
+    first = processor.process("one", max_new_tokens=1)
+    second = processor.process("two", max_new_tokens=1)
 
     assert first.request_id != second.request_id

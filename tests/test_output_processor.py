@@ -1,10 +1,7 @@
 import uuid
 
-from paged_inference.engine.output import EngineOutput
-from paged_inference.output_processor import (
-    OutputProcessor,
-    RequestOutput,
-)
+from paged_inference.engine.request import EngineRequest, RequestStatus
+from paged_inference.output_processor import OutputProcessor, RequestOutput
 
 
 class StubTokenizer:
@@ -24,77 +21,33 @@ class StubTokenizer:
         return "".join(f"token-{token_id}" for token_id in token_ids)
 
 
+def make_finished_request() -> EngineRequest:
+    return EngineRequest(
+        request_id=uuid.uuid4(),
+        prompt_token_ids=[1, 2],
+        max_new_tokens=2,
+        output_token_ids=[7, 8],
+        status=RequestStatus.FINISHED,
+    )
+
+
 def test_output_processor_supports_token_id_only_output() -> None:
-    engine_output = EngineOutput(
-        request_id=uuid.uuid4(),
-        token_id=42,
-        finished=False,
-    )
+    request = make_finished_request()
 
-    output = OutputProcessor().process(engine_output)
+    output = OutputProcessor().process(request)
+
+    assert output == RequestOutput(token_ids=[7, 8], text=None)
+    assert output.token_ids is not request.output_token_ids
+
+
+def test_output_processor_decodes_completed_request_once() -> None:
+    tokenizer = StubTokenizer()
+    request = make_finished_request()
+
+    output = OutputProcessor(tokenizer).process(request)
 
     assert output == RequestOutput(
-        request_id=engine_output.request_id,
-        token_id=42,
-        finished=False,
-        text=None,
+        token_ids=[7, 8],
+        text="token-7token-8",
     )
-
-
-def test_output_processor_decodes_the_new_token() -> None:
-    tokenizer = StubTokenizer()
-    engine_output = EngineOutput(
-        request_id=uuid.uuid4(),
-        token_id=7,
-        finished=True,
-    )
-
-    output = OutputProcessor(tokenizer).process(engine_output)
-
-    assert output == RequestOutput(
-        request_id=engine_output.request_id,
-        token_id=7,
-        finished=True,
-        text="token-7",
-    )
-    assert tokenizer.decode_calls == [([7], True, False)]
-
-
-def test_output_processor_emits_cumulative_text_and_clears_finished_state() -> None:
-    tokenizer = StubTokenizer()
-    processor = OutputProcessor(tokenizer)
-    request_id = uuid.uuid4()
-
-    first = processor.process(EngineOutput(request_id, token_id=1, finished=False))
-    second = processor.process(EngineOutput(request_id, token_id=2, finished=True))
-    reused = processor.process(EngineOutput(request_id, token_id=3, finished=True))
-
-    assert first.text == "token-1"
-    assert second.text == "token-1token-2"
-    assert reused.text == "token-3"
-    assert tokenizer.decode_calls == [
-        ([1], True, False),
-        ([1, 2], True, False),
-        ([3], True, False),
-    ]
-
-
-def test_output_processor_redecodes_incomplete_byte_sequences() -> None:
-    class ByteTokenizer:
-        def decode(
-            self,
-            token_ids: list[int],
-            *,
-            skip_special_tokens: bool,
-            clean_up_tokenization_spaces: bool,
-        ) -> str:
-            return "\ufffd" if len(token_ids) == 1 else "\N{EURO SIGN}"
-
-    processor = OutputProcessor(ByteTokenizer())
-    request_id = uuid.uuid4()
-
-    first = processor.process(EngineOutput(request_id, token_id=1, finished=False))
-    second = processor.process(EngineOutput(request_id, token_id=2, finished=True))
-
-    assert first.text == "\ufffd"
-    assert second.text == "\N{EURO SIGN}"
+    assert tokenizer.decode_calls == [([7, 8], True, False)]
