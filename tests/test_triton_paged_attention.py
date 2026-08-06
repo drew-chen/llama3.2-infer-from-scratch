@@ -77,6 +77,24 @@ def test_triton_matches_pytorch_for_variable_length_gqa_decode(dtype) -> None:
     assert torch.allclose(actual, expected, atol=2e-2, rtol=2e-2)
 
 
+@requires_cuda
+def test_triton_online_softmax_handles_a_late_running_maximum() -> None:
+    inputs = list(make_inputs([65], [[64]], torch.float32))
+    queries, _, key_cache, _, metadata = inputs
+    queries.fill_(1.0)
+    key_cache.zero_()
+
+    # Put the largest logit in the final kernel tile so online softmax must
+    # rescale the earlier unnormalized accumulator without overflowing.
+    final_block = metadata.block_tables[0, 64 // key_cache.shape[2]]
+    key_cache[final_block, :, 64 % key_cache.shape[2], :].fill_(100.0)
+
+    expected = paged_attention(*inputs, backend="pytorch")
+    actual = paged_attention(*inputs, backend="triton")
+
+    assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
 def test_auto_backend_falls_back_to_pytorch_on_cpu() -> None:
     queries = torch.randn(1, 2, 4)
     key_cache = torch.randn(1, 1, 4, 4)
@@ -145,13 +163,17 @@ def test_mixed_attention_uses_dense_sdpa_for_prefill_and_paged_decode(
         metadata,
         backend="triton",
     )
-    expected_prefill = F.scaled_dot_product_attention(
-        queries[:3].transpose(0, 1).unsqueeze(0),
-        keys[:3].transpose(0, 1).unsqueeze(0),
-        values[:3].transpose(0, 1).unsqueeze(0),
-        is_causal=True,
-        enable_gqa=True,
-    ).squeeze(0).transpose(0, 1)
+    expected_prefill = (
+        F.scaled_dot_product_attention(
+            queries[:3].transpose(0, 1).unsqueeze(0),
+            keys[:3].transpose(0, 1).unsqueeze(0),
+            values[:3].transpose(0, 1).unsqueeze(0),
+            is_causal=True,
+            enable_gqa=True,
+        )
+        .squeeze(0)
+        .transpose(0, 1)
+    )
 
     assert torch.allclose(actual[:3], expected_prefill)
     assert torch.equal(actual[3], torch.full_like(actual[3], 7.0))

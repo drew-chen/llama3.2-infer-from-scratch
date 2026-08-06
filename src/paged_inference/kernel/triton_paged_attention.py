@@ -57,6 +57,8 @@ def _paged_attention_kernel(
     ).to(tl.float32)
 
     # Online softmax avoids materializing a [query, sequence] score matrix.
+    # As in FlashAttention-2, the output accumulator stays unnormalized inside
+    # the loop and is divided by the final denominator only once at the end.
     maximum = -float("inf")
     denominator = 0.0
     accumulator = tl.zeros((PADDED_HEAD_DIM,), tl.float32)
@@ -86,6 +88,8 @@ def _paged_attention_kernel(
 
         block_maximum = tl.max(scores, axis=0)
         new_maximum = tl.maximum(maximum, block_maximum)
+        # Rescaling for a new running maximum is still required for stability;
+        # this is distinct from repeatedly normalizing the accumulated output.
         old_scale = tl.exp(maximum - new_maximum)
         probabilities = tl.exp(scores - new_maximum)
         denominator = denominator * old_scale + tl.sum(probabilities, axis=0)
