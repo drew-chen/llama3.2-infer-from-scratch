@@ -81,7 +81,6 @@ class LlamaForCausalLM(nn.Module):
             hidden_states = decoder_layer(
                 hidden_states,
                 position_embeddings,
-                positions,
                 kv_cache[layer_idx],
                 metadata,
             )

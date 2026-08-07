@@ -44,7 +44,6 @@ class LlamaAttention(nn.Module):
         self,
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
-        positions: torch.Tensor,
         layer_kv_cache: torch.Tensor,
         metadata: AttentionMetadata,
     ) -> torch.Tensor:
@@ -59,7 +58,6 @@ class LlamaAttention(nn.Module):
         Shapes:
             hidden_states: ``[num_tokens, hidden_size]``
             position_embeddings: two ``[num_tokens, head_dim]`` tensors
-            positions: ``[num_tokens]``
             layer_kv_cache: ``[num_blocks, K/V, num_kv_heads, block_size,
                 head_dim]``
             output: ``[num_tokens, hidden_size]``
@@ -81,6 +79,8 @@ class LlamaAttention(nn.Module):
             position_embeddings,
         )
 
+        # Splitting the contiguous block-major cache creates zero-copy views.
+        # Their known block stride skips the other K/V section in each block.
         key_cache = layer_kv_cache[:, 0]
         value_cache = layer_kv_cache[:, 1]
         write_to_paged_cache(
@@ -94,7 +94,6 @@ class LlamaAttention(nn.Module):
             queries,
             keys,
             values,
-            positions,
             key_cache,
             value_cache,
             metadata,

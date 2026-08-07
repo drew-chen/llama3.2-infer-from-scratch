@@ -13,26 +13,16 @@ NUM_WARPS = 4
 @triton.jit
 def _paged_attention_kernel(
     queries,
-    positions,
-    request_indices,
     sequence_lengths,
     block_tables,
     key_cache,
     value_cache,
     output,
-    query_stride_token: tl.constexpr,
-    query_stride_head: tl.constexpr,
-    block_table_stride_request: tl.constexpr,
-    cache_stride_block: tl.constexpr,
-    cache_stride_head: tl.constexpr,
-    cache_stride_token: tl.constexpr,
-    output_stride_token: tl.constexpr,
-    output_stride_head: tl.constexpr,
     NUM_QUERY_HEADS: tl.constexpr,
     NUM_KV_HEADS: tl.constexpr,
     HEAD_DIM: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
-    MAX_SEQUENCE_LENGTH: tl.constexpr,
+    NUM_BLOCKS_PER_REQUEST: tl.constexpr,
     TOKENS_PER_ITERATION: tl.constexpr,
     PADDED_HEAD_DIM: tl.constexpr,
 ):
@@ -41,17 +31,15 @@ def _paged_attention_kernel(
     query_idx = tl.program_id(0)
     query_head_idx = tl.program_id(1)
     kv_head_idx = query_head_idx // (NUM_QUERY_HEADS // NUM_KV_HEADS)
-    request_idx = tl.load(request_indices + query_idx)
-    sequence_length = tl.load(sequence_lengths + request_idx)
-    query_position = tl.load(positions + query_idx)
+    sequence_length = tl.load(sequence_lengths + query_idx)
 
     head_offsets = tl.arange(0, PADDED_HEAD_DIM)
     head_mask = head_offsets < HEAD_DIM
+    query_offsets = (
+        query_idx * NUM_QUERY_HEADS + query_head_idx
+    ) * HEAD_DIM + head_offsets
     query = tl.load(
-        queries
-        + query_idx * query_stride_token
-        + query_head_idx * query_stride_head
-        + head_offsets,
+        queries + query_offsets,
         mask=head_mask,
         other=0.0,
     ).to(tl.float32)
@@ -62,24 +50,22 @@ def _paged_attention_kernel(
     maximum = -float("inf")
     denominator = 0.0
     accumulator = tl.zeros((PADDED_HEAD_DIM,), tl.float32)
-    for token_start in range(0, MAX_SEQUENCE_LENGTH, TOKENS_PER_ITERATION):
+    for token_start in range(
+        0, NUM_BLOCKS_PER_REQUEST * BLOCK_SIZE, TOKENS_PER_ITERATION
+    ):
         token_offsets = token_start + tl.arange(0, TOKENS_PER_ITERATION)
-        token_mask = (token_offsets < sequence_length) & (
-            token_offsets <= query_position
-        )
+        token_mask = token_offsets < sequence_length
         logical_blocks = token_offsets // BLOCK_SIZE
         block_offsets = token_offsets % BLOCK_SIZE
         physical_blocks = tl.load(
-            block_tables + request_idx * block_table_stride_request + logical_blocks,
+            block_tables + query_idx * NUM_BLOCKS_PER_REQUEST + logical_blocks,
             mask=token_offsets < sequence_length,
             other=0,
         )
         cache_offsets = (
-            physical_blocks[:, None] * cache_stride_block
-            + kv_head_idx * cache_stride_head
-            + block_offsets[:, None] * cache_stride_token
-            + head_offsets[None, :]
-        )
+            (physical_blocks[:, None] * 2 * NUM_KV_HEADS + kv_head_idx) * BLOCK_SIZE
+            + block_offsets[:, None]
+        ) * HEAD_DIM + head_offsets[None, :]
         cache_mask = token_mask[:, None] & head_mask[None, :]
         keys = tl.load(key_cache + cache_offsets, mask=cache_mask, other=0.0)
         scores = tl.sum(keys.to(tl.float32) * query[None, :], axis=1)
@@ -100,10 +86,7 @@ def _paged_attention_kernel(
         maximum = new_maximum
 
     tl.store(
-        output
-        + query_idx * output_stride_token
-        + query_head_idx * output_stride_head
-        + head_offsets,
+        output + query_offsets,
         accumulator / denominator,
         mask=head_mask,
     )
@@ -111,52 +94,44 @@ def _paged_attention_kernel(
 
 def triton_paged_attention(
     queries: torch.Tensor,
-    positions: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
-    query_start_locations: torch.Tensor,
     sequence_lengths: torch.Tensor,
     block_tables: torch.Tensor,
 ) -> torch.Tensor:
     """Attend to paged K/V data without first gathering dense histories.
 
-    This wrapper creates one request index per flattened query token. The
-    kernel then launches one program per query head and reads physical cache
-    pages through ``block_tables`` while computing an online softmax.
+    Paged decode has exactly one query per request, so the query index is also
+    the request index. The kernel launches one program per query head and reads
+    physical cache pages through ``block_tables`` while computing an online
+    softmax.
     """
 
-    num_queries, num_query_heads, head_dim = queries.shape
-    num_kv_heads = key_cache.shape[1]
-    block_size = key_cache.shape[2]
-    query_counts = query_start_locations[1:] - query_start_locations[:-1]
-    request_indices = torch.repeat_interleave(
-        torch.arange(sequence_lengths.numel(), device=queries.device), query_counts
+    num_kv_heads, block_size, head_dim = key_cache.shape[1:]
+    cache_strides = (
+        2 * num_kv_heads * block_size * head_dim,
+        block_size * head_dim,
+        head_dim,
+        1,
     )
+    if key_cache.stride() != cache_strides or value_cache.stride() != cache_strides:
+        raise ValueError("Triton paged attention requires block-major K/V cache views")
+
+    num_queries, num_query_heads, head_dim = queries.shape
     output = torch.empty_like(queries)
     padded_head_dim = triton.next_power_of_2(head_dim)
-    max_sequence_length = block_tables.shape[1] * block_size
     _paged_attention_kernel[(num_queries, num_query_heads)](
         queries,
-        positions,
-        request_indices,
         sequence_lengths,
         block_tables,
         key_cache,
         value_cache,
         output,
-        queries.stride(0),
-        queries.stride(1),
-        block_tables.stride(0),
-        key_cache.stride(0),
-        key_cache.stride(1),
-        key_cache.stride(2),
-        output.stride(0),
-        output.stride(1),
         NUM_QUERY_HEADS=num_query_heads,
         NUM_KV_HEADS=num_kv_heads,
         HEAD_DIM=head_dim,
         BLOCK_SIZE=block_size,
-        MAX_SEQUENCE_LENGTH=max_sequence_length,
+        NUM_BLOCKS_PER_REQUEST=block_tables.shape[1],
         TOKENS_PER_ITERATION=TOKENS_PER_ITERATION,
         PADDED_HEAD_DIM=padded_head_dim,
         num_warps=NUM_WARPS,

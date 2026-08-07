@@ -77,9 +77,8 @@ def write_to_paged_cache(
 AttentionBackend = Literal["auto", "pytorch", "triton"]
 
 
-def paged_attention_torch(
+def _paged_attention_torch(
     queries: torch.Tensor,
-    positions: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
     metadata: AttentionMetadata,
@@ -89,82 +88,44 @@ def paged_attention_torch(
     The block tables identify all cached tokens in each request, including the
     decode token written immediately before this function is called.
 
-    This readable PyTorch implementation loops over requests and materializes
-    each request's paged K/V history as dense tensors before calling scaled
-    dot-product attention.
+    This readable PyTorch implementation gathers every request into a padded
+    dense batch and delegates the attention calculation to SDPA.
 
     Shapes:
         queries: ``[num_scheduled_tokens, num_attention_heads, head_dim]``
-        positions: ``[num_scheduled_tokens]``
         key_cache: ``[num_blocks, num_kv_heads, block_size, head_dim]``
         value_cache: ``[num_blocks, num_kv_heads, block_size, head_dim]``
         output: ``[num_scheduled_tokens, num_attention_heads, head_dim]``
     """
 
-    query_counts = (
-        metadata.query_start_locations[1:] - metadata.query_start_locations[:-1]
-    )
-    if queries.shape[0] != metadata.sequence_lengths.numel() or not torch.all(
-        query_counts == 1
-    ):
-        raise ValueError("paged attention accepts exactly one decode token per request")
-
-    output = torch.empty_like(queries)
     block_size = key_cache.shape[2]
+    max_sequence_length = int(metadata.sequence_lengths.max().item())
+    token_offsets = torch.arange(max_sequence_length, device=key_cache.device)
+    valid_tokens = token_offsets[None, :] < metadata.sequence_lengths[:, None]
+    logical_blocks = torch.div(token_offsets, block_size, rounding_mode="floor")
+    block_offsets = token_offsets.remainder(block_size)
+    physical_blocks = metadata.block_tables[:, logical_blocks]
 
-    for request_idx in range(metadata.sequence_lengths.numel()):
-        query_start = int(metadata.query_start_locations[request_idx].item())
-        query_end = int(metadata.query_start_locations[request_idx + 1].item())
-        sequence_length = int(metadata.sequence_lengths[request_idx].item())
-
-        logical_positions = torch.arange(
-            sequence_length,
-            device=key_cache.device,
-        )
-        logical_blocks = torch.div(
-            logical_positions,
-            block_size,
-            rounding_mode="floor",
-        )
-        block_offsets = logical_positions.remainder(block_size)
-        physical_blocks = metadata.block_tables[request_idx][logical_blocks]
-
-        # TODO: Replace this dense gather and per-request loop with a custom
-        # paged-attention kernel. It should consume the block tables directly
-        # and read physical cache pages while computing attention, without
-        # materializing each request's complete K/V history.
-        # Tensor indexing gathers the scattered pages into dense tensors in
-        # logical token order: [sequence_length, num_kv_heads, head_dim].
-        keys = key_cache[
-            physical_blocks,
-            :,
-            block_offsets,
-            :,
-        ].to(queries.dtype)
-        values = value_cache[
-            physical_blocks,
-            :,
-            block_offsets,
-            :,
-        ].to(queries.dtype)
-        request_queries = queries[query_start:query_end]
-        request_output = F.scaled_dot_product_attention(
-            request_queries.transpose(0, 1).unsqueeze(0),
-            keys.transpose(0, 1).unsqueeze(0),
-            values.transpose(0, 1).unsqueeze(0),
-            dropout_p=0.0,
-            # Let SDPA map grouped query heads to shared KV heads without an
-            # explicit repeat_interleave in the reference implementation.
-            enable_gqa=request_queries.shape[1] != keys.shape[1],
-        )
-        output[query_start:query_end] = request_output.squeeze(0).transpose(0, 1)
-
-    return output
+    # Gather [request, token, KV head, head dimension]. Invalid padded slots
+    # may refer to uninitialized cache memory, so zero them before SDPA.
+    padding_mask = ~valid_tokens[:, :, None, None]
+    keys = key_cache[physical_blocks, :, block_offsets, :].masked_fill(padding_mask, 0)
+    values = value_cache[physical_blocks, :, block_offsets, :].masked_fill(
+        padding_mask, 0
+    )
+    output = F.scaled_dot_product_attention(
+        queries.unsqueeze(2),
+        keys.transpose(1, 2).to(queries.dtype),
+        values.transpose(1, 2).to(queries.dtype),
+        attn_mask=valid_tokens[:, None, None, :],
+        dropout_p=0.0,
+        enable_gqa=queries.shape[1] != keys.shape[2],
+    )
+    return output.squeeze(2)
 
 
 def paged_attention(
     queries: torch.Tensor,
-    positions: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
     metadata: AttentionMetadata,
@@ -187,28 +148,37 @@ def paged_attention(
         raise ValueError("paged attention accepts exactly one decode token per request")
     triton_tensors = (
         queries,
-        positions,
         key_cache,
         value_cache,
-        metadata.query_start_locations,
         metadata.sequence_lengths,
         metadata.block_tables,
+    )
+    contiguous_tensors = queries, metadata.sequence_lengths, metadata.block_tables
+    num_kv_heads, block_size, head_dim = key_cache.shape[1:]
+    cache_strides = (
+        2 * num_kv_heads * block_size * head_dim,
+        block_size * head_dim,
+        head_dim,
+        1,
     )
     triton_supported = (
         queries.is_cuda
         and all(tensor.device == queries.device for tensor in triton_tensors)
         and queries.dtype in (torch.float16, torch.bfloat16, torch.float32)
         and queries.shape[-1] <= 256
-        and queries.stride(-1) == 1
-        and key_cache.stride(-1) == 1
-        and value_cache.stride(-1) == 1
-        and queries.shape[1] % key_cache.shape[1] == 0
+        # We own the Q/K/V production, KV-cache layout, and metadata creation,
+        # so the Triton path supports the single known stride pattern produced
+        # by splitting our contiguous block-major cache into K/V views.
+        and all(tensor.is_contiguous() for tensor in contiguous_tensors)
+        and key_cache.stride() == cache_strides
+        and value_cache.stride() == cache_strides
+        and queries.shape[1] % num_kv_heads == 0
     )
     if backend == "triton" and not triton_supported:
         raise ValueError(
             "Triton paged attention requires CUDA tensors with FP16, BF16, or "
-            "FP32 contiguous head vectors, head_dim <= 256, and compatible GQA "
-            "head counts"
+            "FP32 values, contiguous inputs, block-major K/V cache views, "
+            "head_dim <= 256, and compatible GQA head counts"
         )
     if backend == "triton" or (backend == "auto" and triton_supported):
         from paged_inference.kernel.triton_paged_attention import (
@@ -217,16 +187,13 @@ def paged_attention(
 
         return triton_paged_attention(
             queries,
-            positions,
             key_cache,
             value_cache,
-            metadata.query_start_locations,
             metadata.sequence_lengths,
             metadata.block_tables,
         )
-    return paged_attention_torch(
+    return _paged_attention_torch(
         queries,
-        positions,
         key_cache,
         value_cache,
         metadata,
@@ -255,7 +222,6 @@ def attention(
     queries: torch.Tensor,
     keys: torch.Tensor,
     values: torch.Tensor,
-    positions: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
     metadata: AttentionMetadata,
@@ -316,7 +282,6 @@ def attention(
         )
         output[decode_tokens] = paged_attention(
             queries[decode_tokens],
-            positions[decode_tokens],
             key_cache,
             value_cache,
             decode_metadata,

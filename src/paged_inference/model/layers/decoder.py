@@ -31,7 +31,6 @@ class LlamaDecoderLayer(nn.Module):
         self,
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
-        positions: torch.Tensor,
         layer_kv_cache: torch.Tensor,
         metadata: AttentionMetadata,
     ) -> torch.Tensor:
@@ -40,7 +39,6 @@ class LlamaDecoderLayer(nn.Module):
         Shapes:
             hidden_states: ``[num_tokens, hidden_size]``
             position_embeddings: two ``[num_tokens, head_dim]`` tensors
-            positions: ``[num_tokens]``
             layer_kv_cache: ``[num_blocks, K/V, num_kv_heads, block_size,
                 head_dim]``
             output: ``[num_tokens, hidden_size]``
@@ -51,7 +49,6 @@ class LlamaDecoderLayer(nn.Module):
         hidden_states = self.self_attn(
             hidden_states,
             position_embeddings,
-            positions,
             layer_kv_cache,
             metadata,
         )

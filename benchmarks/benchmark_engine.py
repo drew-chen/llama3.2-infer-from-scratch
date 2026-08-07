@@ -187,15 +187,17 @@ def benchmark_cache_writes(
             device=device,
         )
         values = torch.randn_like(keys)
-        key_cache = torch.empty(
+        kv_cache = torch.empty(
             num_blocks,
+            2,
             model_config.num_key_value_heads,
             config.kv_block_size_tokens,
             model_config.head_dim,
             dtype=config.cache_dtype,
             device=device,
         )
-        value_cache = torch.empty_like(key_cache)
+        key_cache = kv_cache[:, 0]
+        value_cache = kv_cache[:, 1]
         slot_mapping = torch.arange(num_tokens, device=device)
         measurement = Timer(
             stmt="write_to_paged_cache(keys, values, key_cache, value_cache, slot_mapping)",
@@ -235,15 +237,17 @@ def benchmark_paged_attention(
             dtype=config.cache_dtype,
             device=device,
         )
-        key_cache = torch.randn(
+        kv_cache = torch.randn(
             num_blocks,
+            2,
             model_config.num_key_value_heads,
             config.kv_block_size_tokens,
             model_config.head_dim,
             dtype=config.cache_dtype,
             device=device,
         )
-        value_cache = torch.randn_like(key_cache)
+        key_cache = kv_cache[:, 0]
+        value_cache = kv_cache[:, 1]
         metadata = AttentionMetadata(
             query_start_locations=torch.arange(
                 0,
@@ -256,17 +260,13 @@ def benchmark_paged_attention(
             ),
             slot_mapping=torch.empty(0, dtype=torch.long, device=device),
         )
-        positions = torch.full(
-            (concurrency,), sequence_length - 1, dtype=torch.long, device=device
-        )
         for backend in ("pytorch", "triton"):
             measurement = Timer(
-                stmt="paged_attention(queries, positions, key_cache, value_cache, "
-                "metadata, backend=backend)",
+                stmt="paged_attention(queries, key_cache, value_cache, metadata, "
+                "backend=backend)",
                 globals={
                     "paged_attention": paged_attention,
                     "queries": queries,
-                    "positions": positions,
                     "key_cache": key_cache,
                     "value_cache": value_cache,
                     "metadata": metadata,
