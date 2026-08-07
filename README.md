@@ -1,0 +1,113 @@
+# Mini vLLM — Llama 3.2 Inference Engine
+
+A compact, offline Llama inference engine for learning how continuous batching,
+paged KV caching, recompute preemption, and custom GPU kernels fit together. It
+favors readable control flow over production-level features.
+
+![Single-node inference engine design](assets/design.png)
+
+The diagram's editable source is [assets/design.excalidraw](assets/design.excalidraw).
+
+## Features
+
+- Synchronous `LLM.generate()` API for offline batches.
+- Llama 3.2 model with grouped-query attention, RoPE, RMSNorm, and a gated MLP.
+- Hugging Face configuration, tokenizer, and local safetensors loading.
+- Continuous batching with a paged KV cache, block tables, and slot mappings.
+- Recompute preemption when the cache cannot grow a running request.
+- PyTorch SDPA for prefill and recomputation.
+- PyTorch reference and Triton kernels for paged decode attention.
+- Greedy sampling on one GPU.
+
+## How it works
+
+1. Tokenize and submit every prompt in the offline batch.
+2. Schedule requests and allocate physical KV-cache blocks.
+3. Flatten the scheduled tokens into one model invocation.
+4. Write their new K/V vectors using the slot mapping.
+5. Use causal SDPA for full prefill or recomputation, and paged attention for
+   one-token decode.
+6. Sample tokens, release finished requests, and repeat.
+
+A mixed step can contain both prefill and decode requests. Each request is routed
+independently to the appropriate attention path.
+
+## Limitations
+
+This is an educational implementation, not a replacement for vLLM:
+
+- Offline synchronous generation only; no server, streaming, cancellation, or
+  dynamic request arrivals.
+- Single GPU and Llama-family checkpoints only.
+- Greedy sampling only.
+- Full-prompt prefill only; no chunked prefill or prefix caching.
+- No tensor parallelism, quantization, speculative decoding, or CUDA graphs.
+- Simple recompute preemption without priorities or cost-aware victim selection.
+- A deliberately basic Triton decode kernel with one program per query head, a
+  fixed tile configuration, and no autotuning or split-K.
+
+## Benchmarks
+
+These measurements used Llama 3.2 1B in BF16 on an NVIDIA RTX 4080. Model loading
+was excluded. Engine results use one warmup and the median of two runs; kernel
+results run for at least 0.2 seconds. Treat them as educational comparisons rather
+than production claims.
+
+### Tuning notes
+
+- A small sweep varied cached-token tiles (`16`, `32`, and `64`) and Triton warps
+  (`4` and `8`).
+- The fixed `32`-token, `4`-warp configuration was fastest for the common batch-1
+  and batch-4 workloads. A `64`-token tile helped only the batch-16 stress case.
+- The online softmax follows FlashAttention-2's late-normalization approach: it
+  keeps the output accumulator unnormalized inside the loop and divides once at
+  the end. Normalizing after every tile added divisions without a consistent
+  performance benefit.
+- Autotuning and split-K were left out to keep the kernel easy to study.
+
+### Paged decode kernel
+
+| Batch | Sequence | PyTorch | Triton | Speedup |
+|---:|---:|---:|---:|---:|
+| 1 | 128 | 0.149 ms | 0.120 ms | 1.24x |
+| 1 | 512 | 0.156 ms | 0.133 ms | 1.18x |
+| 4 | 128 | 0.454 ms | 0.118 ms | 3.85x |
+| 4 | 512 | 0.512 ms | 0.122 ms | 4.20x |
+| 16 | 2,048 | 1.760 ms | 0.294 ms | 5.98x |
+
+Both kernels use the same SDPA prefill path. Only paged decode differs.
+
+### End-to-end throughput
+
+| Workload | PyTorch decode | Triton decode |
+|---|---:|---:|
+| 1 request, 32-token prompt, 8 output tokens | 110.1 tok/s | 114.8 tok/s |
+| 4 requests, 32-token prompts, 8 output tokens | 288.7 tok/s | 403.8 tok/s |
+| 4 requests, 64-token prompts, constrained cache | 195.5 tok/s | 230.6 tok/s |
+
+The constrained-cache workload performs one preemption and recomputes 65 tokens.
+
+`benchmarks/benchmark_vllm.py` provides a comparable eager vLLM run without making
+vLLM a project dependency. vLLM should be substantially faster because it uses a
+production stack of fused kernels, optimized metadata, scheduling, and optional
+CUDA graphs.
+
+## References
+
+- [Efficient Memory Management for Large Language Model Serving with
+  PagedAttention](https://arxiv.org/abs/2309.06180)
+- [FlashAttention-2: Faster Attention with Better Parallelism and Work
+  Partitioning](https://tridao.me/publications/flash2/flash2.pdf)
+- [vLLM Architecture Overview](https://github.com/vllm-project/vllm/blob/main/docs/design/arch_overview.md)
+- [Inside vLLM: Anatomy of a High-Throughput LLM Inference
+  System](https://vllm.ai/blog/2025-09-05-anatomy-of-vllm)
+- [vLLM: Easy, Fast, and Cheap LLM Serving with
+  PagedAttention](https://vllm-project.github.io/2023/06/20/vllm.html)
+- [Standalone Llama 3.2 implementation from *Build a Large Language Model (From
+  Scratch)*](https://github.com/rasbt/LLMs-from-scratch/blob/main/ch05/07_gpt_to_llama/standalone-llama32.ipynb)
+- [Meta Llama 3.2 1B Instruct model card](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct)
+
+## Operations
+
+See [operations.md](operations.md) for setup, model download, inference, testing,
+and benchmark commands.
