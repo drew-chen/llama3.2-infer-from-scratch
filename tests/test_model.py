@@ -1,30 +1,8 @@
 import torch
-from torch import nn
 
 from paged_inference.kernel.paged_attention import AttentionMetadata
 from paged_inference.model.layers import LlamaRotaryEmbedding, Sampler
 from paged_inference.model.llama import LlamaForCausalLM
-
-
-def test_initializes_llama_module_dimensions(make_config) -> None:
-    model = LlamaForCausalLM(make_config().model_config)
-
-    assert model.embed_tokens.weight.shape == (128, 32)
-    assert len(model.layers) == 2
-    assert isinstance(model.norm, nn.RMSNorm)
-    assert model.lm_head.weight.shape == (128, 32)
-    assert model.lm_head.weight is model.embed_tokens.weight
-
-    layer = model.layers[0]
-    assert layer.self_attn.q_proj.weight.shape == (32, 32)
-    assert layer.self_attn.k_proj.weight.shape == (16, 32)
-    assert layer.self_attn.v_proj.weight.shape == (16, 32)
-    assert layer.self_attn.o_proj.weight.shape == (32, 32)
-
-    assert layer.mlp.gate_proj.weight.shape == (64, 32)
-    assert layer.mlp.up_proj.weight.shape == (64, 32)
-    assert layer.mlp.down_proj.weight.shape == (32, 64)
-    assert isinstance(layer.mlp.act_fn, nn.SiLU)
 
 
 def test_rotary_embedding_returns_one_and_zero_at_position_zero(

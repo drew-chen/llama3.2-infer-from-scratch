@@ -30,7 +30,6 @@ class LlamaForCausalLM(nn.Module):
         self.embed_tokens = nn.Embedding(
             config.vocab_size,
             config.hidden_size,
-            padding_idx=config.pad_token_id,
         )
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.layers = nn.ModuleList(

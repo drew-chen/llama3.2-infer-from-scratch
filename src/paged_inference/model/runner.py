@@ -26,8 +26,6 @@ class ModelRunner:
         if num_kv_blocks <= 0:
             raise ValueError("num_kv_blocks must be positive")
 
-        self._config = config
-        self._num_kv_blocks = num_kv_blocks
         self._device = torch.device(device)
         model_config = config.model_config
         model = LlamaForCausalLM(model_config, attention_backend)
@@ -53,22 +51,6 @@ class ModelRunner:
             dtype=config.cache_dtype,
             device=self._device,
         )
-
-    @property
-    def model(self) -> LlamaForCausalLM:
-        """Return the model whose parameters live on the runner's device."""
-
-        return self._model
-
-    @property
-    def kv_cache(self) -> torch.Tensor:
-        """Return the paged cache.
-
-        Shape: ``[num_layers, num_blocks, K/V, num_kv_heads, block_size,
-        head_dim]``. The K/V axis uses index 0 for keys and 1 for values.
-        """
-
-        return self._kv_cache
 
     @torch.inference_mode()
     def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:

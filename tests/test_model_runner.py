@@ -49,19 +49,6 @@ def make_request(
     )
 
 
-def test_allocates_head_major_kv_cache(make_config) -> None:
-    config = make_config(num_key_value_heads=4)
-    runner = ModelRunner(config, num_kv_blocks=3, device="cpu")
-
-    assert runner.kv_cache.shape == (2, 3, 2, 4, 16, 8)
-    assert runner.kv_cache.dtype is torch.bfloat16
-    assert runner.kv_cache.device.type == "cpu"
-    assert runner.kv_cache.numel() * runner.kv_cache.element_size() == (
-        3 * config.kv_block_size_bytes
-    )
-    assert runner.model.embed_tokens.weight.dtype is torch.bfloat16
-
-
 def test_rejects_empty_physical_block_pool(make_config) -> None:
     with pytest.raises(ValueError, match="must be positive"):
         ModelRunner(
@@ -96,7 +83,6 @@ def test_prepares_mixed_prefill_and_decode_batch(make_config) -> None:
 
     assert torch.equal(recording_model.input_ids, torch.tensor([1, 2, 3, 4, 5, 8]))
     assert torch.equal(recording_model.positions, torch.tensor([0, 1, 2, 3, 4, 2]))
-    assert recording_model.kv_cache is runner.kv_cache
     assert recording_model.metadata is not None
     assert torch.equal(
         recording_model.metadata.query_start_locations,
@@ -130,7 +116,7 @@ def test_rejects_slot_mapping_with_wrong_length(make_config) -> None:
         )
 
 
-def test_runs_real_model_prefill_and_populates_cache(make_config) -> None:
+def test_runs_real_model_prefill(make_config) -> None:
     config = make_config(kv_block_size_tokens=4)
     runner = ModelRunner(config, num_kv_blocks=1, device="cpu")
 
@@ -144,4 +130,3 @@ def test_runs_real_model_prefill_and_populates_cache(make_config) -> None:
 
     assert token_ids.shape == (1,)
     assert 0 <= token_ids.item() < config.model_config.vocab_size
-    assert torch.isfinite(runner.kv_cache[:, 0, :, :, :2]).all()

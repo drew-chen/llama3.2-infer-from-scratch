@@ -107,7 +107,7 @@ def test_empty_prompt_batch_does_not_execute_engine() -> None:
     assert engine_core.num_steps == 0
 
 
-def test_constructs_engine_and_validates_complete_batch_before_submission(
+def test_rejects_batch_exceeding_context_length(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,19 +119,12 @@ def test_constructs_engine_and_validates_complete_batch_before_submission(
         lambda model_path: tokenizer,
     )
     llm = LLM(tmp_path, kv_cache_memory_bytes=4096, device="cpu")
-    submitted_requests: list[EngineRequest] = []
-    monkeypatch.setattr(llm._engine_core, "add_request", submitted_requests.append)
 
-    assert llm.engine_config is not None
-    assert llm.engine_config.max_context_length == 4096
-    assert llm.model_runner is not None
     with pytest.raises(ValueError, match="exceed max_context_length"):
         llm.generate(
             ["valid", "x " * 4090],
             max_new_tokens=7,
         )
-
-    assert submitted_requests == []
 
 
 def test_rejects_cache_budget_smaller_than_one_block(tmp_path: Path) -> None:

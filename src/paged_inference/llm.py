@@ -37,7 +37,6 @@ class LLM:
             if input_processor is None:
                 raise ValueError("input_processor is required with engine_core")
             self._engine_config: EngineConfig | None = None
-            self._model_runner: ModelRunner | None = None
             self._max_cached_tokens: int | None = None
             self._engine_core = engine_core
             self._input_processor = input_processor
@@ -68,7 +67,7 @@ class LLM:
             num_kv_blocks * self._engine_config.kv_block_size_tokens
         )
 
-        self._model_runner = ModelRunner(
+        model_runner = ModelRunner(
             self._engine_config,
             num_kv_blocks,
             device,
@@ -83,24 +82,12 @@ class LLM:
         )
         self._engine_core = EngineCore(
             scheduler,
-            self._model_runner,
+            model_runner,
             eos_token_ids=eos_token_ids,
         )
         tokenizer = AutoTokenizer.from_pretrained(model_path)
         self._input_processor = InputProcessor(tokenizer)
         self._output_processor = OutputProcessor(tokenizer)
-
-    @property
-    def engine_config(self) -> EngineConfig | None:
-        """Return the production engine configuration, if one was constructed."""
-
-        return self._engine_config
-
-    @property
-    def model_runner(self) -> ModelRunner | None:
-        """Return the production model runner, if one was constructed."""
-
-        return self._model_runner
 
     def generate(
         self,

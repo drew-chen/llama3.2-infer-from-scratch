@@ -38,30 +38,6 @@ class KVCacheManager:
         # Each block ID reserves the corresponding block across all layers.
         self._physical_free_list = deque(range(num_kv_blocks))
 
-    @property
-    def block_size_tokens(self) -> int:
-        """Return the number of token slots in one physical block."""
-
-        return self._block_size_tokens
-
-    @property
-    def num_kv_blocks(self) -> int:
-        """Return the total number of physical blocks in the cache."""
-
-        return self._num_kv_blocks
-
-    @property
-    def num_free_blocks(self) -> int:
-        """Return the number of physical blocks available right now."""
-
-        return len(self._physical_free_list)
-
-    @property
-    def capacity_tokens(self) -> int:
-        """Return the maximum token slots that the whole cache can hold."""
-
-        return self._num_kv_blocks * self._block_size_tokens
-
     def can_ever_fit(self, num_tokens: int) -> bool:
         """
         Return whether one request of ``num_tokens`` can fit in the cache.

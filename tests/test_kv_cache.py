@@ -1,5 +1,7 @@
 import uuid
 
+import pytest
+
 from paged_inference.engine.kv_cache import KVCacheManager
 from paged_inference.engine.request import EngineRequest
 
@@ -65,25 +67,16 @@ def test_capacity_distinguishes_total_capacity_from_free_blocks(make_config) -> 
         num_kv_blocks=2,
     )
 
-    assert manager.block_size_tokens == 4
-    assert manager.num_kv_blocks == 2
-    assert manager.capacity_tokens == 8
-    assert manager.num_free_blocks == 2
     assert manager.can_ever_fit(8)
     assert not manager.can_ever_fit(9)
 
     manager.allocate_slots(make_request([10, 11, 12, 13]))
 
-    assert manager.num_free_blocks == 1
     assert manager.can_ever_fit(8)
 
 
 def test_can_ever_fit_rejects_negative_token_count(make_config) -> None:
     manager = KVCacheManager(make_config(), num_kv_blocks=1)
 
-    try:
+    with pytest.raises(ValueError, match="num_tokens must not be negative"):
         manager.can_ever_fit(-1)
-    except ValueError as error:
-        assert str(error) == "num_tokens must not be negative"
-    else:
-        raise AssertionError("expected negative token count to be rejected")
