@@ -17,7 +17,7 @@ def make_request() -> EngineRequest:
     )
 
 
-def test_runs_request_to_completion_and_reuses_freed_cache(make_config) -> None:
+def test_step__completes_request_and_reuses_freed_cache(make_config) -> None:
     class StubModelRunner:
         def __init__(self) -> None:
             self.calls: list[ScheduledWork] = []
@@ -54,7 +54,7 @@ def test_runs_request_to_completion_and_reuses_freed_cache(make_config) -> None:
     assert cache_manager.allocate_slots(next_request) == [0, 1]
 
 
-def test_continuous_batch_admits_new_request_while_first_decodes(make_config) -> None:
+def test_step__admits_new_request_while_first_decodes(make_config) -> None:
     class StubModelRunner:
         def __init__(self) -> None:
             self.calls: list[ScheduledWork] = []
@@ -92,7 +92,7 @@ def test_continuous_batch_admits_new_request_while_first_decodes(make_config) ->
     assert second_request.status is RequestStatus.FINISHED
 
 
-def test_stops_request_on_eos_token(make_config) -> None:
+def test_step__stops_request_on_eos_token(make_config) -> None:
     class StubModelRunner:
         def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
             return torch.tensor([2])
@@ -113,7 +113,7 @@ def test_stops_request_on_eos_token(make_config) -> None:
     assert not engine.has_work()
 
 
-def test_rejects_request_that_can_never_fit_cache(make_config) -> None:
+def test_add_request__rejects_request_that_can_never_fit_cache(make_config) -> None:
     scheduler = Scheduler(
         KVCacheManager(
             make_config(kv_block_size_tokens=2),
@@ -127,7 +127,7 @@ def test_rejects_request_that_can_never_fit_cache(make_config) -> None:
         scheduler.add_request(request)
 
 
-def test_preempts_and_recomputes_request_when_cache_cannot_grow(
+def test_step__preempts_and_recomputes_request_when_cache_cannot_grow(
     make_config,
 ) -> None:
     class StubModelRunner:

@@ -14,7 +14,7 @@ def make_request(prompt_token_ids: list[int]) -> EngineRequest:
     )
 
 
-def test_allocate_slots_allocates_prefill_blocks_and_returns_token_slots(
+def test_allocate_slots__allocates_prefill_blocks_and_returns_token_slots(
     make_config,
 ) -> None:
     manager = KVCacheManager(
@@ -27,7 +27,7 @@ def test_allocate_slots_allocates_prefill_blocks_and_returns_token_slots(
     assert manager.get_block_table(request.request_id) == [0, 1]
 
 
-def test_allocate_slots_reuses_then_extends_blocks_during_decode(
+def test_allocate_slots__reuses_then_extends_blocks_during_decode(
     make_config,
 ) -> None:
     manager = KVCacheManager(
@@ -48,7 +48,7 @@ def test_allocate_slots_reuses_then_extends_blocks_during_decode(
     assert manager.get_block_table(request.request_id) == [0, 1, 2]
 
 
-def test_allocate_slots_returns_none_without_partially_allocating(
+def test_allocate_slots__returns_none_without_partially_allocating(
     make_config,
 ) -> None:
     manager = KVCacheManager(
@@ -61,7 +61,7 @@ def test_allocate_slots_returns_none_without_partially_allocating(
     assert manager.get_block_table(request.request_id) == []
 
 
-def test_capacity_distinguishes_total_capacity_from_free_blocks(make_config) -> None:
+def test_can_ever_fit__uses_total_capacity_not_free_blocks(make_config) -> None:
     manager = KVCacheManager(
         make_config(kv_block_size_tokens=4),
         num_kv_blocks=2,
@@ -75,7 +75,7 @@ def test_capacity_distinguishes_total_capacity_from_free_blocks(make_config) -> 
     assert manager.can_ever_fit(8)
 
 
-def test_can_ever_fit_rejects_negative_token_count(make_config) -> None:
+def test_can_ever_fit__rejects_negative_token_count(make_config) -> None:
     manager = KVCacheManager(make_config(), num_kv_blocks=1)
 
     with pytest.raises(ValueError, match="num_tokens must not be negative"):

@@ -88,7 +88,7 @@ def make_test_llm(engine_core: FakeEngineCore) -> LLM:
     )
 
 
-def test_generates_a_complete_batch_in_input_order() -> None:
+def test_generate__returns_complete_batch_in_input_order() -> None:
     engine_core = FakeEngineCore()
     llm = make_test_llm(engine_core)
 
@@ -99,7 +99,7 @@ def test_generates_a_complete_batch_in_input_order() -> None:
     assert [output.text for output in outputs] == ["13", "15"]
 
 
-def test_empty_prompt_batch_does_not_execute_engine() -> None:
+def test_generate__empty_batch_does_not_execute_engine() -> None:
     engine_core = FakeEngineCore()
     llm = make_test_llm(engine_core)
 
@@ -107,7 +107,7 @@ def test_empty_prompt_batch_does_not_execute_engine() -> None:
     assert engine_core.num_steps == 0
 
 
-def test_rejects_batch_exceeding_context_length(
+def test_generate__rejects_batch_exceeding_context_length(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -127,14 +127,14 @@ def test_rejects_batch_exceeding_context_length(
         )
 
 
-def test_rejects_cache_budget_smaller_than_one_block(tmp_path: Path) -> None:
+def test_llm_init__rejects_cache_budget_smaller_than_one_block(tmp_path: Path) -> None:
     write_model_config(tmp_path)
 
     with pytest.raises(ValueError, match="fit at least one physical block"):
         LLM(tmp_path, kv_cache_memory_bytes=4095, device="cpu")
 
 
-def test_runs_local_checkpoint_to_finished_output(
+def test_generate__runs_local_checkpoint_to_finished_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

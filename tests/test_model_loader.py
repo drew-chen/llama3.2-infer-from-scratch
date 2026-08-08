@@ -22,7 +22,9 @@ def _hf_state(model: LlamaForCausalLM) -> dict[str, torch.Tensor]:
     return state
 
 
-def test_load_single_safetensors_checkpoint(make_config, tmp_path: Path) -> None:
+def test_load_hf_safetensors__loads_single_checkpoint(
+    make_config, tmp_path: Path
+) -> None:
     source = LlamaForCausalLM(make_config().model_config)
     expected = _hf_state(source)
     save_file(expected, tmp_path / "model.safetensors")
@@ -35,7 +37,9 @@ def test_load_single_safetensors_checkpoint(make_config, tmp_path: Path) -> None
     assert loaded.lm_head.weight is loaded.embed_tokens.weight
 
 
-def test_load_indexed_sharded_checkpoint(make_config, tmp_path: Path) -> None:
+def test_load_hf_safetensors__loads_indexed_sharded_checkpoint(
+    make_config, tmp_path: Path
+) -> None:
     source = LlamaForCausalLM(make_config(tie_word_embeddings=False).model_config)
     state = _hf_state(source)
     names = list(state)
@@ -71,7 +75,7 @@ def test_load_indexed_sharded_checkpoint(make_config, tmp_path: Path) -> None:
         ),
     ],
 )
-def test_reject_checkpoint_key_mismatch(
+def test_load_hf_safetensors__rejects_checkpoint_key_mismatch(
     make_config,
     tmp_path: Path,
     mutation,
@@ -86,7 +90,9 @@ def test_reject_checkpoint_key_mismatch(
         load_hf_safetensors(model, tmp_path)
 
 
-def test_reject_checkpoint_shape_mismatch(make_config, tmp_path: Path) -> None:
+def test_load_hf_safetensors__rejects_checkpoint_shape_mismatch(
+    make_config, tmp_path: Path
+) -> None:
     model = LlamaForCausalLM(make_config().model_config)
     state = _hf_state(model)
     state["model.norm.weight"] = torch.ones(1)

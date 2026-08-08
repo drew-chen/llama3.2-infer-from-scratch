@@ -49,7 +49,7 @@ def make_request(
     )
 
 
-def test_rejects_empty_physical_block_pool(make_config) -> None:
+def test_model_runner_init__rejects_empty_physical_block_pool(make_config) -> None:
     with pytest.raises(ValueError, match="must be positive"):
         ModelRunner(
             make_config(num_key_value_heads=4),
@@ -58,7 +58,7 @@ def test_rejects_empty_physical_block_pool(make_config) -> None:
         )
 
 
-def test_prepares_mixed_prefill_and_decode_batch(make_config) -> None:
+def test_run__prepares_mixed_prefill_and_decode_batch(make_config) -> None:
     runner = ModelRunner(
         make_config(kv_block_size_tokens=4),
         num_kv_blocks=3,
@@ -103,7 +103,7 @@ def test_prepares_mixed_prefill_and_decode_batch(make_config) -> None:
     assert torch.equal(token_ids, torch.tensor([1, 0]))
 
 
-def test_rejects_slot_mapping_with_wrong_length(make_config) -> None:
+def test_run__rejects_slot_mapping_with_wrong_length(make_config) -> None:
     runner = ModelRunner(make_config(), num_kv_blocks=1, device="cpu")
 
     with pytest.raises(ValueError, match="one slot per scheduled token"):
@@ -116,7 +116,7 @@ def test_rejects_slot_mapping_with_wrong_length(make_config) -> None:
         )
 
 
-def test_runs_real_model_prefill(make_config) -> None:
+def test_run__executes_real_model_prefill(make_config) -> None:
     config = make_config(kv_block_size_tokens=4)
     runner = ModelRunner(config, num_kv_blocks=1, device="cpu")
 

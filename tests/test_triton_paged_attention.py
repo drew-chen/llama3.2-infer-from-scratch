@@ -50,7 +50,9 @@ def make_inputs(
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 @requires_cuda
-def test_triton_matches_pytorch_for_variable_length_gqa_decode(dtype) -> None:
+def test_paged_attention__triton_matches_pytorch_for_variable_length_gqa_decode(
+    dtype,
+) -> None:
     inputs = make_inputs([7, 11], dtype)
 
     expected = paged_attention(*inputs, backend="pytorch")
@@ -60,7 +62,7 @@ def test_triton_matches_pytorch_for_variable_length_gqa_decode(dtype) -> None:
 
 
 @requires_cuda
-def test_triton_online_softmax_handles_a_late_running_maximum() -> None:
+def test_paged_attention__triton_handles_late_running_maximum() -> None:
     inputs = list(make_inputs([65], torch.float32))
     queries, key_cache, _, metadata = inputs
     queries.fill_(1.0)
@@ -78,7 +80,7 @@ def test_triton_online_softmax_handles_a_late_running_maximum() -> None:
     assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
 
 
-def test_triton_requires_contiguous_tensors() -> None:
+def test_triton_paged_attention__requires_block_major_cache_views() -> None:
     from paged_inference.kernel.triton_paged_attention import triton_paged_attention
 
     queries = torch.empty(2, 4, 16).transpose(0, 1).contiguous().transpose(0, 1)
@@ -93,7 +95,7 @@ def test_triton_requires_contiguous_tensors() -> None:
         )
 
 
-def test_auto_backend_falls_back_to_pytorch_on_cpu() -> None:
+def test_paged_attention__auto_backend_falls_back_to_pytorch_on_cpu() -> None:
     queries = torch.zeros(2, 2, 4)
     kv_cache = torch.zeros(2, 2, 1, 4, 4)
     kv_cache[:, 1] = torch.arange(8.0).view(2, 1, 4, 1).expand(-1, -1, -1, 4)
@@ -119,7 +121,7 @@ def test_auto_backend_falls_back_to_pytorch_on_cpu() -> None:
         )
 
 
-def test_mixed_attention_uses_dense_sdpa_for_prefill_and_paged_decode(
+def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import paged_inference.kernel.paged_attention as attention_module
@@ -178,7 +180,7 @@ def test_mixed_attention_uses_dense_sdpa_for_prefill_and_paged_decode(
     assert backend == "triton"
 
 
-def test_explicit_triton_backend_still_uses_sdpa_for_prefill() -> None:
+def test_attention__triton_backend_uses_sdpa_for_prefill() -> None:
     queries = torch.randn(3, 2, 4)
     keys = torch.randn(3, 1, 4)
     values = torch.randn(3, 1, 4)
@@ -202,7 +204,7 @@ def test_explicit_triton_backend_still_uses_sdpa_for_prefill() -> None:
     assert torch.isfinite(output).all()
 
 
-def test_paged_attention_rejects_prefill_queries() -> None:
+def test_paged_attention__rejects_prefill_queries() -> None:
     metadata = AttentionMetadata(
         query_start_locations=torch.tensor([0, 3]),
         sequence_lengths=torch.tensor([3]),

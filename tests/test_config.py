@@ -35,7 +35,7 @@ def write_hugging_face_config(
     return config_path
 
 
-def test_loads_engine_config_and_derives_kv_sizes(tmp_path: Path) -> None:
+def test_from_hugging_face__loads_config_and_derives_kv_sizes(tmp_path: Path) -> None:
     write_hugging_face_config(tmp_path)
 
     config = EngineConfig.from_hugging_face(tmp_path)
@@ -52,7 +52,9 @@ def test_loads_engine_config_and_derives_kv_sizes(tmp_path: Path) -> None:
     assert config.kv_block_size_bytes == 524_288
 
 
-def test_accepts_config_file_and_engine_overrides(tmp_path: Path) -> None:
+def test_from_hugging_face__accepts_config_file_and_engine_overrides(
+    tmp_path: Path,
+) -> None:
     config_path = write_hugging_face_config(tmp_path)
 
     config = EngineConfig.from_hugging_face(
@@ -68,7 +70,9 @@ def test_accepts_config_file_and_engine_overrides(tmp_path: Path) -> None:
     assert config.kv_block_size_bytes == 524_288
 
 
-def test_rejects_context_length_larger_than_model_limit(tmp_path: Path) -> None:
+def test_from_hugging_face__rejects_context_length_larger_than_model_limit(
+    tmp_path: Path,
+) -> None:
     write_hugging_face_config(tmp_path, max_position_embeddings=2048)
 
     with pytest.raises(ValueError, match="cannot exceed"):

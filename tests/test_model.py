@@ -5,7 +5,7 @@ from paged_inference.model.layers import LlamaRotaryEmbedding, Sampler
 from paged_inference.model.llama import LlamaForCausalLM
 
 
-def test_rotary_embedding_returns_one_and_zero_at_position_zero(
+def test_rotary_embedding_forward__position_zero_returns_one_and_zero(
     make_config,
 ) -> None:
     rotary_embedding = LlamaRotaryEmbedding(make_config().model_config)
@@ -18,7 +18,7 @@ def test_rotary_embedding_returns_one_and_zero_at_position_zero(
     assert torch.equal(sin[0], torch.zeros(8))
 
 
-def test_sampler_supports_greedy_decoding() -> None:
+def test_sampler_forward__supports_greedy_decoding() -> None:
     logits = torch.tensor([[0.0, 3.0, 1.0], [4.0, 0.0, 2.0]])
 
     token_ids = Sampler()(logits, torch.zeros(2))
@@ -26,7 +26,7 @@ def test_sampler_supports_greedy_decoding() -> None:
     assert torch.equal(token_ids, torch.tensor([1, 0]))
 
 
-def test_model_forward_writes_paged_cache_and_returns_request_logits(
+def test_llama_forward__writes_paged_cache_and_returns_request_logits(
     make_config,
 ) -> None:
     config = make_config()
@@ -59,7 +59,7 @@ def test_model_forward_writes_paged_cache_and_returns_request_logits(
     assert torch.isfinite(kv_cache[:, :, :, :, :2]).all()
 
 
-def test_model_decode_reads_prefill_cache_and_writes_next_slot(
+def test_llama_forward__decode_matches_full_prefill_and_writes_next_slot(
     make_config,
 ) -> None:
     config = make_config()

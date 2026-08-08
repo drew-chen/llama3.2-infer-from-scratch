@@ -31,7 +31,7 @@ def make_finished_request() -> EngineRequest:
     )
 
 
-def test_output_processor_supports_token_id_only_output() -> None:
+def test_process__supports_token_id_only_output() -> None:
     request = make_finished_request()
 
     output = OutputProcessor().process(request)
@@ -40,7 +40,7 @@ def test_output_processor_supports_token_id_only_output() -> None:
     assert output.token_ids is not request.output_token_ids
 
 
-def test_output_processor_decodes_completed_request_once() -> None:
+def test_process__decodes_completed_request_once() -> None:
     tokenizer = StubTokenizer()
     request = make_finished_request()
 

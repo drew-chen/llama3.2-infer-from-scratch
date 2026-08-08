@@ -10,7 +10,7 @@ class StubTokenizer:
         return [len(word) for word in text.split()]
 
 
-def test_input_processor_creates_request_state() -> None:
+def test_process__creates_request_state() -> None:
     processor = InputProcessor(StubTokenizer())
 
     before_process = monotonic()
@@ -28,7 +28,7 @@ def test_input_processor_creates_request_state() -> None:
     assert request.request_id.version == 4
 
 
-def test_input_processor_generates_a_unique_request_id() -> None:
+def test_process__generates_unique_request_id() -> None:
     processor = InputProcessor(StubTokenizer())
 
     first = processor.process("one", max_new_tokens=1)

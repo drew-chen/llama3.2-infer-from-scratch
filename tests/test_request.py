@@ -5,7 +5,7 @@ import pytest
 from paged_inference.engine.request import EngineRequest
 
 
-def test_request_rejects_empty_prompt() -> None:
+def test_engine_request_init__rejects_empty_prompt() -> None:
     with pytest.raises(ValueError, match="prompt_token_ids must not be empty"):
         EngineRequest(
             request_id=uuid.uuid4(),
@@ -15,7 +15,9 @@ def test_request_rejects_empty_prompt() -> None:
 
 
 @pytest.mark.parametrize("max_new_tokens", [0, -1])
-def test_request_requires_positive_max_new_tokens(max_new_tokens: int) -> None:
+def test_engine_request_init__requires_positive_max_new_tokens(
+    max_new_tokens: int,
+) -> None:
     with pytest.raises(ValueError, match="max_new_tokens must be positive"):
         EngineRequest(
             request_id=uuid.uuid4(),
@@ -24,7 +26,7 @@ def test_request_requires_positive_max_new_tokens(max_new_tokens: int) -> None:
         )
 
 
-def test_prefill_schedules_remaining_prompt() -> None:
+def test_scheduled_token_ids__returns_remaining_prompt_for_prefill() -> None:
     request = EngineRequest(
         request_id=uuid.uuid4(),
         prompt_token_ids=[10, 11, 12],
@@ -36,7 +38,7 @@ def test_prefill_schedules_remaining_prompt() -> None:
     assert request.scheduled_token_ids == [11, 12]
 
 
-def test_decode_schedules_newest_output_token() -> None:
+def test_scheduled_token_ids__returns_newest_output_token_for_decode() -> None:
     request = EngineRequest(
         request_id=uuid.uuid4(),
         prompt_token_ids=[10, 11],
@@ -49,7 +51,7 @@ def test_decode_schedules_newest_output_token() -> None:
     assert request.scheduled_token_ids == [21]
 
 
-def test_decode_requires_an_output_token() -> None:
+def test_scheduled_token_ids__decode_requires_output_token() -> None:
     request = EngineRequest(
         request_id=uuid.uuid4(),
         prompt_token_ids=[10],
@@ -61,7 +63,7 @@ def test_decode_requires_an_output_token() -> None:
         _ = request.scheduled_token_ids
 
 
-def test_preempted_request_schedules_its_full_token_history() -> None:
+def test_scheduled_token_ids__returns_full_history_after_preemption() -> None:
     request = EngineRequest(
         request_id=uuid.uuid4(),
         prompt_token_ids=[10, 11],
