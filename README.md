@@ -17,7 +17,7 @@ The diagram's editable source is [assets/design.excalidraw](assets/design.excali
 - Recompute preemption when the cache cannot grow a running request.
 - PyTorch SDPA for prefill and recomputation.
 - PyTorch reference and Triton kernels for paged decode attention.
-- Greedy sampling on one GPU.
+- Greedy next-token selection (`argmax`) on one GPU.
 
 ## How it works
 
@@ -39,7 +39,7 @@ This is an educational implementation, not a replacement for vLLM:
 - Offline synchronous generation only; no server, streaming, cancellation, or
   dynamic request arrivals.
 - Single GPU and Llama-family checkpoints only.
-- Greedy sampling only.
+- Greedy decoding only; temperature and other sampling policies are out of scope.
 - Full-prompt prefill only; no chunked prefill or prefix caching.
 - No tensor parallelism, quantization, speculative decoding, or CUDA graphs.
 - Simple recompute preemption without priorities or cost-aware victim selection.

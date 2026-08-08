@@ -2,6 +2,6 @@
 
 from paged_inference.model.layers.decoder import LlamaDecoderLayer
 from paged_inference.model.layers.rotary_embedding import LlamaRotaryEmbedding
-from paged_inference.model.layers.sampler import Sampler
+from paged_inference.model.layers.sampler import GreedySampler
 
-__all__ = ["LlamaDecoderLayer", "LlamaRotaryEmbedding", "Sampler"]
+__all__ = ["GreedySampler", "LlamaDecoderLayer", "LlamaRotaryEmbedding"]

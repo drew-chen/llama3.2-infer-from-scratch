@@ -7,7 +7,7 @@ import torch
 from paged_inference.config import EngineConfig
 from paged_inference.engine.scheduler import ScheduledWork
 from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
-from paged_inference.model.layers import Sampler
+from paged_inference.model.layers import GreedySampler
 from paged_inference.model.llama import LlamaForCausalLM
 from paged_inference.model.loader import load_hf_safetensors
 
@@ -35,7 +35,7 @@ class ModelRunner:
             device=self._device,
             dtype=model_config.dtype or torch.get_default_dtype(),
         ).eval()
-        self._sampler = Sampler()
+        self._sampler = GreedySampler()
 
         # Uninitialized storage is safe because attention may read only slots
         # that have been written.
@@ -141,6 +141,4 @@ class ModelRunner:
             metadata=metadata,
         )
 
-        # This educational implementation supports greedy decoding only.
-        temperatures = torch.zeros(len(requests), device=logits.device)
-        return self._sampler(logits, temperatures)
+        return self._sampler(logits)

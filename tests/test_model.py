@@ -1,7 +1,7 @@
 import torch
 
 from paged_inference.kernel.paged_attention import AttentionMetadata
-from paged_inference.model.layers import LlamaRotaryEmbedding, Sampler
+from paged_inference.model.layers import GreedySampler, LlamaRotaryEmbedding
 from paged_inference.model.llama import LlamaForCausalLM
 
 
@@ -18,10 +18,10 @@ def test_rotary_embedding_forward__position_zero_returns_one_and_zero(
     assert torch.equal(sin[0], torch.zeros(8))
 
 
-def test_sampler_forward__supports_greedy_decoding() -> None:
+def test_greedy_sampler_forward__selects_highest_logit() -> None:
     logits = torch.tensor([[0.0, 3.0, 1.0], [4.0, 0.0, 2.0]])
 
-    token_ids = Sampler()(logits, torch.zeros(2))
+    token_ids = GreedySampler()(logits)
 
     assert torch.equal(token_ids, torch.tensor([1, 0]))
 
