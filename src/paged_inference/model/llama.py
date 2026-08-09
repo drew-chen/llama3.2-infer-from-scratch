@@ -6,6 +6,10 @@ from transformers import LlamaConfig
 
 from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
 from paged_inference.model.layers import LlamaDecoderLayer, LlamaRotaryEmbedding
+from paged_inference.model.layers.parallel import (
+    DEFAULT_PARALLEL_CTX,
+    TensorParallelContext,
+)
 
 
 class LlamaForCausalLM(nn.Module):
@@ -17,7 +21,11 @@ class LlamaForCausalLM(nn.Module):
     """
 
     def __init__(
-        self, config: LlamaConfig, attention_backend: AttentionBackend = "auto"
+        self,
+        config: LlamaConfig,
+        attention_backend: AttentionBackend = "auto",
+        *,
+        parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
         super().__init__()
         if config.hidden_size != config.num_attention_heads * config.head_dim:
@@ -26,6 +34,20 @@ class LlamaForCausalLM(nn.Module):
             raise ValueError(
                 "num_attention_heads must be divisible by num_key_value_heads"
             )
+        if config.num_attention_heads % parallel_ctx.size != 0:
+            raise ValueError(
+                "num_attention_heads must be divisible by tensor_parallel_size"
+            )
+        if config.num_key_value_heads % parallel_ctx.size != 0:
+            raise ValueError(
+                "num_key_value_heads must be divisible by tensor_parallel_size"
+            )
+        if config.intermediate_size % parallel_ctx.size != 0:
+            raise ValueError(
+                "intermediate_size must be divisible by tensor_parallel_size"
+            )
+
+        self.parallel_ctx = parallel_ctx
 
         self.embed_tokens = nn.Embedding(
             config.vocab_size,
@@ -33,7 +55,11 @@ class LlamaForCausalLM(nn.Module):
         )
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.layers = nn.ModuleList(
-            LlamaDecoderLayer(config, attention_backend)
+            LlamaDecoderLayer(
+                config,
+                attention_backend,
+                parallel_ctx=parallel_ctx,
+            )
             for _ in range(config.num_hidden_layers)
         )
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)

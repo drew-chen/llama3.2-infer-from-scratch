@@ -1,6 +1,7 @@
 """Synchronous interface for offline batched inference."""
 
 from pathlib import Path
+from typing import Self
 
 import torch
 from transformers import AutoTokenizer
@@ -10,8 +11,8 @@ from paged_inference.engine.core import EngineCore
 from paged_inference.engine.kv_cache import KVCacheManager
 from paged_inference.engine.request import EngineRequest
 from paged_inference.engine.scheduler import Scheduler
+from paged_inference.executor import MultiProcExecutor
 from paged_inference.input_processor import InputProcessor
-from paged_inference.model.runner import ModelRunner
 from paged_inference.output_processor import OutputProcessor, RequestOutput
 
 
@@ -24,15 +25,21 @@ class LLM:
         *,
         kv_cache_memory_bytes: int | None = None,
         device: torch.device | str = "cuda",
+        tensor_parallel_size: int = 1,
         engine_core: EngineCore | None = None,
         input_processor: InputProcessor | None = None,
         output_processor: OutputProcessor | None = None,
     ) -> None:
+        self._executor: MultiProcExecutor | None = None
         if engine_core is not None:
-            if model_path is not None or kv_cache_memory_bytes is not None:
+            if (
+                model_path is not None
+                or kv_cache_memory_bytes is not None
+                or tensor_parallel_size != 1
+            ):
                 raise ValueError(
-                    "model_path and kv_cache_memory_bytes cannot be combined "
-                    "with engine_core"
+                    "model_path, kv_cache_memory_bytes, and a non-default "
+                    "tensor_parallel_size cannot be combined with engine_core"
                 )
             if input_processor is None:
                 raise ValueError("input_processor is required with engine_core")
@@ -54,7 +61,10 @@ class LLM:
         if kv_cache_memory_bytes <= 0:
             raise ValueError("kv_cache_memory_bytes must be positive")
 
-        self._engine_config = EngineConfig.from_hugging_face(model_path)
+        self._engine_config = EngineConfig.from_hugging_face(
+            model_path,
+            tensor_parallel_size=tensor_parallel_size,
+        )
         # TODO: Make the byte budget optional by profiling model weights,
         # peak forward-pass memory, and available device memory at startup.
         num_kv_blocks = kv_cache_memory_bytes // self._engine_config.kv_block_size_bytes
@@ -67,11 +77,12 @@ class LLM:
             num_kv_blocks * self._engine_config.kv_block_size_tokens
         )
 
-        model_runner = ModelRunner(
+        resolved_device = self._validate_device(device, tensor_parallel_size)
+        self._executor = MultiProcExecutor(
             self._engine_config,
             num_kv_blocks,
-            device,
-            model_path=model_path,
+            model_path,
+            resolved_device,
         )
         scheduler = Scheduler(KVCacheManager(self._engine_config, num_kv_blocks))
         eos_token_id = self._engine_config.model_config.eos_token_id
@@ -82,12 +93,60 @@ class LLM:
         )
         self._engine_core = EngineCore(
             scheduler,
-            model_runner,
+            self._executor,
             eos_token_ids=eos_token_ids,
         )
         tokenizer = AutoTokenizer.from_pretrained(model_path)
         self._input_processor = InputProcessor(tokenizer)
         self._output_processor = OutputProcessor(tokenizer)
+
+    @staticmethod
+    def _validate_device(
+        device: torch.device | str,
+        tensor_parallel_size: int,
+    ) -> torch.device:
+        """Resolve the first contiguous CUDA device used by the workers."""
+
+        if not isinstance(tensor_parallel_size, int) or isinstance(
+            tensor_parallel_size, bool
+        ):
+            raise TypeError("tensor_parallel_size must be an integer")
+        if tensor_parallel_size <= 0:
+            raise ValueError("tensor_parallel_size must be positive")
+
+        resolved_device = torch.device(device)
+        if resolved_device.type != "cuda":
+            raise ValueError("LLM requires a CUDA device")
+        first_device_index = resolved_device.index or 0
+        visible_device_count = torch.cuda.device_count()
+        if not torch.cuda.is_available() or (
+            first_device_index + tensor_parallel_size > visible_device_count
+        ):
+            raise ValueError(
+                f"tensor_parallel_size={tensor_parallel_size} starting at "
+                f"cuda:{first_device_index} requires that many visible CUDA devices; "
+                f"found {visible_device_count}"
+            )
+        return torch.device("cuda", first_device_index)
+
+    def shutdown(self) -> None:
+        """Release worker processes and their distributed process groups."""
+
+        executor = self._executor
+        self._executor = None
+        if executor is not None:
+            executor.shutdown()
+
+    close = shutdown
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.shutdown()
+
+    def __del__(self) -> None:
+        self.shutdown()
 
     def generate(
         self,

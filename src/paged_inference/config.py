@@ -18,6 +18,26 @@ class EngineConfig:
     max_context_length: int
     cache_dtype: torch.dtype
     kv_block_size_tokens: int
+    tensor_parallel_size: int = 1
+
+    def __post_init__(self) -> None:
+        """Validate dimensions partitioned across tensor-parallel ranks."""
+
+        if not isinstance(self.tensor_parallel_size, int) or isinstance(
+            self.tensor_parallel_size, bool
+        ):
+            raise TypeError("tensor_parallel_size must be an integer")
+        if self.tensor_parallel_size <= 0:
+            raise ValueError("tensor_parallel_size must be positive")
+
+        partitioned_dimensions = {
+            "num_attention_heads": self.model_config.num_attention_heads,
+            "num_key_value_heads": self.model_config.num_key_value_heads,
+            "intermediate_size": self.model_config.intermediate_size,
+        }
+        for name, size in partitioned_dimensions.items():
+            if size % self.tensor_parallel_size != 0:
+                raise ValueError(f"{name} must be divisible by tensor_parallel_size")
 
     @property
     def cache_dtype_bytes(self) -> int:
@@ -27,15 +47,21 @@ class EngineConfig:
 
     @property
     def kv_bytes_per_token(self) -> int:
-        """Return total K/V cache bytes required for one token."""
+        """Return per-GPU K/V cache bytes required for one token."""
 
         return (
             2
             * self.model_config.num_hidden_layers
-            * self.model_config.num_key_value_heads
+            * self.local_num_key_value_heads
             * self.model_config.head_dim
             * self.cache_dtype_bytes
         )
+
+    @property
+    def local_num_key_value_heads(self) -> int:
+        """Return the number of KV heads stored by one tensor-parallel rank."""
+
+        return self.model_config.num_key_value_heads // self.tensor_parallel_size
 
     @property
     def kv_block_size_bytes(self) -> int:
@@ -51,6 +77,7 @@ class EngineConfig:
         max_context_length: int = DEFAULT_MAX_CONTEXT_LENGTH,
         kv_block_size_tokens: int = DEFAULT_KV_BLOCK_SIZE_TOKENS,
         cache_dtype: torch.dtype | str | None = None,
+        tensor_parallel_size: int = 1,
     ) -> EngineConfig:
         """Build engine configuration from a Hugging Face model config."""
 
@@ -79,4 +106,5 @@ class EngineConfig:
             max_context_length=max_context_length,
             cache_dtype=resolved_cache_dtype,
             kv_block_size_tokens=kv_block_size_tokens,
+            tensor_parallel_size=tensor_parallel_size,
         )

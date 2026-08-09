@@ -3,6 +3,7 @@ from collections import deque
 from pathlib import Path
 
 import pytest
+import torch
 from safetensors.torch import save_file
 
 from paged_inference import LLM
@@ -49,6 +50,17 @@ class FakeEngineCore:
         request.status = RequestStatus.FINISHED
 
 
+class FakeExecutor:
+    def __init__(self, *_args, **_kwargs) -> None:
+        self.shutdown_calls = 0
+
+    def run(self, scheduled_work):
+        return torch.zeros(len(scheduled_work.requests), dtype=torch.long)
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+
+
 def write_model_config(directory: Path) -> None:
     model_config = {
         "model_type": "llama",
@@ -72,6 +84,9 @@ def write_model_config(directory: Path) -> None:
 
 def write_model_weights(directory: Path) -> None:
     model = LlamaForCausalLM(EngineConfig.from_hugging_face(directory).model_config)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            torch.nn.init.normal_(parameter, mean=0.0, std=0.02)
     state = {
         (name if name == "lm_head.weight" else f"model.{name}"): tensor.clone()
         for name, tensor in model.state_dict().items()
@@ -118,7 +133,10 @@ def test_generate__rejects_batch_exceeding_context_length(
         "paged_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
-    llm = LLM(tmp_path, kv_cache_memory_bytes=4096, device="cpu")
+    monkeypatch.setattr("paged_inference.llm.MultiProcExecutor", FakeExecutor)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    llm = LLM(tmp_path, kv_cache_memory_bytes=4096)
 
     with pytest.raises(ValueError, match="exceed max_context_length"):
         llm.generate(
@@ -145,10 +163,72 @@ def test_generate__runs_local_checkpoint_to_finished_output(
         "paged_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
-    llm = LLM(tmp_path, kv_cache_memory_bytes=4096, device="cpu")
+    if not torch.cuda.is_available():
+        pytest.skip("executor integration requires CUDA")
+    llm = LLM(tmp_path, kv_cache_memory_bytes=4096)
 
-    [output] = llm.generate(["a bb"], max_new_tokens=1)
+    try:
+        [output] = llm.generate(["a bb"], max_new_tokens=1)
+    finally:
+        llm.shutdown()
 
     assert len(output.token_ids) == 1
     assert 0 <= output.token_ids[0] < 128
     assert output.text == str(output.token_ids[0])
+
+
+@pytest.mark.parametrize("tensor_parallel_size", [0, -1, True, 1.5])
+def test_llm_init__rejects_invalid_tensor_parallel_size(
+    tmp_path: Path,
+    tensor_parallel_size,
+) -> None:
+    write_model_config(tmp_path)
+
+    with pytest.raises((TypeError, ValueError), match="tensor_parallel_size"):
+        LLM(
+            tmp_path,
+            kv_cache_memory_bytes=4096,
+            tensor_parallel_size=tensor_parallel_size,
+        )
+
+
+def test_llm_init__rejects_non_cuda_device(tmp_path: Path) -> None:
+    write_model_config(tmp_path)
+
+    with pytest.raises(ValueError, match="requires a CUDA device"):
+        LLM(tmp_path, kv_cache_memory_bytes=4096, device="cpu")
+
+
+def test_llm_init__rejects_insufficient_visible_gpus(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_model_config(tmp_path)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+
+    with pytest.raises(ValueError, match="requires that many visible CUDA devices"):
+        LLM(tmp_path, kv_cache_memory_bytes=4096, tensor_parallel_size=2)
+
+
+def test_llm_shutdown__is_idempotent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_model_config(tmp_path)
+    tokenizer = StubTokenizer()
+    monkeypatch.setattr(
+        "paged_inference.llm.AutoTokenizer.from_pretrained",
+        lambda model_path: tokenizer,
+    )
+    monkeypatch.setattr("paged_inference.llm.MultiProcExecutor", FakeExecutor)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    llm = LLM(tmp_path, kv_cache_memory_bytes=4096)
+    executor = llm._executor
+
+    llm.shutdown()
+    llm.shutdown()
+
+    assert executor is not None
+    assert executor.shutdown_calls == 1

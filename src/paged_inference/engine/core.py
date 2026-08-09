@@ -1,10 +1,20 @@
 """Coordinate scheduling, model execution, and request-state updates."""
 
+from typing import Protocol
+
 import torch
 
 from paged_inference.engine.request import EngineRequest, RequestStatus
 from paged_inference.engine.scheduler import ScheduledWork, Scheduler
-from paged_inference.model.runner import ModelRunner
+
+
+class ModelExecutor(Protocol):
+    """Structural interface shared by local test runners and the executor."""
+
+    def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
+        """Execute one scheduled batch."""
+
+        ...
 
 
 class EngineCore:
@@ -13,7 +23,7 @@ class EngineCore:
     def __init__(
         self,
         scheduler: Scheduler | None = None,
-        model_runner: ModelRunner | None = None,
+        model_runner: ModelExecutor | None = None,
         eos_token_ids: set[int] | None = None,
     ) -> None:
         self._scheduler = scheduler if scheduler is not None else Scheduler()

@@ -7,7 +7,7 @@ import torch
 from paged_inference.config import EngineConfig
 from paged_inference.engine.scheduler import ScheduledWork
 from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
-from paged_inference.model.layers import GreedySampler
+from paged_inference.model.layers import GreedySampler, TensorParallelContext
 from paged_inference.model.llama import LlamaForCausalLM
 from paged_inference.model.loader import load_hf_safetensors
 
@@ -22,13 +22,21 @@ class ModelRunner:
         device: torch.device | str = "cuda",
         model_path: str | Path | None = None,
         attention_backend: AttentionBackend = "auto",
+        tensor_parallel_rank: int = 0,
     ) -> None:
         if num_kv_blocks <= 0:
             raise ValueError("num_kv_blocks must be positive")
 
         self._device = torch.device(device)
         model_config = config.model_config
-        model = LlamaForCausalLM(model_config, attention_backend)
+        model = LlamaForCausalLM(
+            model_config,
+            attention_backend,
+            parallel_ctx=TensorParallelContext(
+                size=config.tensor_parallel_size,
+                rank=tensor_parallel_rank,
+            ),
+        )
         if model_path is not None:
             load_hf_safetensors(model, model_path)
         self._model = model.to(
@@ -44,7 +52,7 @@ class ModelRunner:
                 model_config.num_hidden_layers,
                 num_kv_blocks,
                 2,
-                model_config.num_key_value_heads,
+                config.local_num_key_value_heads,
                 config.kv_block_size_tokens,
                 model_config.head_dim,
             ),

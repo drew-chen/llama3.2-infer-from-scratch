@@ -23,18 +23,32 @@ uv run python scripts/download_model.py
 ```python
 from paged_inference import LLM
 
-llm = LLM(
-    "models/Llama-3.2-1B-Instruct",
-    kv_cache_memory_bytes=64 * 1024**2,
-)
-outputs = llm.generate(
-    ["Paged attention is", "Continuous batching means"],
-    max_new_tokens=32,
-)
 
-for output in outputs:
-    print(output.text)
+def main() -> None:
+    with LLM(
+        "models/Llama-3.2-1B-Instruct",
+        kv_cache_memory_bytes=64 * 1024**2,  # Per GPU.
+        tensor_parallel_size=1,
+    ) as llm:
+        outputs = llm.generate(
+            ["Paged attention is", "Continuous batching means"],
+            max_new_tokens=32,
+        )
+
+    for output in outputs:
+        print(output.text)
+
+
+if __name__ == "__main__":
+    main()
 ```
+
+Set `tensor_parallel_size=2` (or larger) to use that many visible, contiguous
+GPUs. `device="cuda:1"` makes GPU 1 the first rank and maps later ranks to GPUs
+2, 3, and so on. The context manager shuts down workers and their NCCL process
+groups; call `llm.shutdown()` when a context manager is not convenient.
+The `__main__` guard is required because model workers use Python's `spawn`
+start method.
 
 ## Check and test
 

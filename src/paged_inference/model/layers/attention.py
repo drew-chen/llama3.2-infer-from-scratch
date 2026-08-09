@@ -10,6 +10,12 @@ from paged_inference.kernel.paged_attention import (
     attention,
     write_to_paged_cache,
 )
+from paged_inference.model.layers.parallel import (
+    DEFAULT_PARALLEL_CTX,
+    ColumnParallelLinear,
+    RowParallelLinear,
+    TensorParallelContext,
+)
 from paged_inference.model.layers.rotary_embedding import apply_rotary_embedding
 
 
@@ -17,27 +23,51 @@ class LlamaAttention(nn.Module):
     """Run Llama grouped-query attention using a paged KV cache."""
 
     def __init__(
-        self, config: LlamaConfig, attention_backend: AttentionBackend = "auto"
+        self,
+        config: LlamaConfig,
+        attention_backend: AttentionBackend = "auto",
+        *,
+        parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
         super().__init__()
-        self.num_attention_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        if config.num_attention_heads % parallel_ctx.size != 0:
+            raise ValueError(
+                "num_attention_heads must be divisible by tensor_parallel_size"
+            )
+        if config.num_key_value_heads % parallel_ctx.size != 0:
+            raise ValueError(
+                "num_key_value_heads must be divisible by tensor_parallel_size"
+            )
+        self.num_attention_heads = config.num_attention_heads // parallel_ctx.size
+        self.num_key_value_heads = config.num_key_value_heads // parallel_ctx.size
         self.head_dim = config.head_dim
         self.attention_backend = attention_backend
 
         query_size = config.num_attention_heads * config.head_dim
         key_value_size = config.num_key_value_heads * config.head_dim
-        self.q_proj = nn.Linear(
-            config.hidden_size, query_size, bias=config.attention_bias
+        self.q_proj = ColumnParallelLinear(
+            config.hidden_size,
+            query_size,
+            bias=config.attention_bias,
+            parallel_ctx=parallel_ctx,
         )
-        self.k_proj = nn.Linear(
-            config.hidden_size, key_value_size, bias=config.attention_bias
+        self.k_proj = ColumnParallelLinear(
+            config.hidden_size,
+            key_value_size,
+            bias=config.attention_bias,
+            parallel_ctx=parallel_ctx,
         )
-        self.v_proj = nn.Linear(
-            config.hidden_size, key_value_size, bias=config.attention_bias
+        self.v_proj = ColumnParallelLinear(
+            config.hidden_size,
+            key_value_size,
+            bias=config.attention_bias,
+            parallel_ctx=parallel_ctx,
         )
-        self.o_proj = nn.Linear(
-            query_size, config.hidden_size, bias=config.attention_bias
+        self.o_proj = RowParallelLinear(
+            query_size,
+            config.hidden_size,
+            bias=config.attention_bias,
+            parallel_ctx=parallel_ctx,
         )
 
     def forward(

@@ -17,17 +17,22 @@ The diagram's editable source is [assets/design.excalidraw](assets/design.excali
 - Recompute preemption when the cache cannot grow a running request.
 - PyTorch SDPA for prefill and recomputation.
 - PyTorch reference and Triton kernels for paged decode attention.
-- Greedy next-token selection (`argmax`) on one GPU.
+- Single-node tensor parallelism with one spawned NCCL worker per GPU.
+- Greedy next-token selection (`argmax`) from tensor-parallel rank zero.
 
 ## How it works
 
 1. Tokenize and submit every prompt in the offline batch.
 2. Schedule requests and allocate physical KV-cache blocks.
-3. Flatten the scheduled tokens into one model invocation.
-4. Write their new K/V vectors using the slot mapping.
+3. Broadcast the scheduled work through multiprocessing pipes to one worker per
+   tensor-parallel rank. This path is also used when the parallel size is one.
+4. Each worker runs its local Q/K/V and MLP shards on a contiguous CUDA device,
+   writes new vectors to its rank-local paged KV cache, and participates in NCCL
+   reductions after row-parallel projections.
 5. Use causal SDPA for full prefill or recomputation, and paged attention for
    one-token decode.
-6. Sample tokens, release finished requests, and repeat.
+6. Return rank zero's sampled tokens to the parent, release finished requests,
+   and repeat.
 
 A mixed step can contain both prefill and decode requests. Each request is routed
 independently to the appropriate attention path.
@@ -38,10 +43,14 @@ This is an educational implementation, not a replacement for vLLM:
 
 - Offline synchronous generation only; no server, streaming, cancellation, or
   dynamic request arrivals.
-- Single GPU and Llama-family checkpoints only.
+- One host with contiguous CUDA GPUs, NCCL, and Llama-family checkpoints only;
+  CPU inference and multi-node execution are not supported.
 - Greedy decoding only; temperature and other sampling policies are out of scope.
 - Full-prompt prefill only; no chunked prefill or prefix caching.
-- No tensor parallelism, quantization, speculative decoding, or CUDA graphs.
+- No pipeline or vocabulary parallelism, quantization, speculative decoding, or
+  CUDA graphs. Embeddings, normalization, and the tied LM head remain replicated.
+- Simple multiprocessing pipes with no shared-memory queues, worker monitoring,
+  or communication/collective overlap optimizations.
 - Simple recompute preemption without priorities or cost-aware victim selection.
 - A deliberately basic Triton decode kernel with one program per query head, a
   small per-workload autotuning search, and no split-K.

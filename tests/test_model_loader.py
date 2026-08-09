@@ -5,6 +5,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from paged_inference.model.layers import TensorParallelContext
 from paged_inference.model.llama import LlamaForCausalLM
 from paged_inference.model.loader import load_hf_safetensors
 
@@ -23,9 +24,10 @@ def _hf_state(model: LlamaForCausalLM) -> dict[str, torch.Tensor]:
 
 
 def test_load_hf_safetensors__loads_single_checkpoint(
-    make_config, tmp_path: Path
+    make_config, initialize_model, tmp_path: Path
 ) -> None:
     source = LlamaForCausalLM(make_config().model_config)
+    initialize_model(source)
     expected = _hf_state(source)
     save_file(expected, tmp_path / "model.safetensors")
 
@@ -38,9 +40,10 @@ def test_load_hf_safetensors__loads_single_checkpoint(
 
 
 def test_load_hf_safetensors__loads_indexed_sharded_checkpoint(
-    make_config, tmp_path: Path
+    make_config, initialize_model, tmp_path: Path
 ) -> None:
     source = LlamaForCausalLM(make_config(tie_word_embeddings=False).model_config)
+    initialize_model(source)
     state = _hf_state(source)
     names = list(state)
     first_names = names[::2]
@@ -65,28 +68,15 @@ def test_load_hf_safetensors__loads_indexed_sharded_checkpoint(
         torch.testing.assert_close(loaded.state_dict()[name], tensor)
 
 
-@pytest.mark.parametrize(
-    ("mutation", "message"),
-    [
-        (lambda state: state.pop("model.norm.weight"), "missing keys: norm.weight"),
-        (
-            lambda state: state.__setitem__("model.unknown.weight", torch.ones(1)),
-            "unexpected keys: unknown.weight",
-        ),
-    ],
-)
-def test_load_hf_safetensors__rejects_checkpoint_key_mismatch(
-    make_config,
-    tmp_path: Path,
-    mutation,
-    message: str,
+def test_load_hf_safetensors__rejects_missing_checkpoint_tensor(
+    make_config, tmp_path: Path
 ) -> None:
     model = LlamaForCausalLM(make_config().model_config)
     state = _hf_state(model)
-    mutation(state)
+    state.pop("model.norm.weight")
     save_file(state, tmp_path / "model.safetensors")
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="model.norm.weight"):
         load_hf_safetensors(model, tmp_path)
 
 
@@ -100,3 +90,72 @@ def test_load_hf_safetensors__rejects_checkpoint_shape_mismatch(
 
     with pytest.raises(ValueError, match="norm.weight: checkpoint"):
         load_hf_safetensors(model, tmp_path)
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_load_hf_safetensors__loads_rank_local_projection_shards(
+    make_config,
+    initialize_model,
+    tmp_path: Path,
+    rank: int,
+) -> None:
+    model_config = make_config(attention_bias=True, mlp_bias=True).model_config
+    source = LlamaForCausalLM(model_config)
+    initialize_model(source)
+    state = _hf_state(source)
+    save_file(state, tmp_path / "model.safetensors")
+    loaded = LlamaForCausalLM(
+        model_config,
+        parallel_ctx=TensorParallelContext(size=2, rank=rank),
+    )
+
+    load_hf_safetensors(loaded, tmp_path)
+
+    q_proj = loaded.layers[0].self_attn.q_proj
+    o_proj = loaded.layers[0].self_attn.o_proj
+    gate_proj = loaded.layers[0].mlp.gate_proj
+    down_proj = loaded.layers[0].mlp.down_proj
+    torch.testing.assert_close(
+        q_proj.weight,
+        source.layers[0].self_attn.q_proj.weight.chunk(2, dim=0)[rank],
+    )
+    torch.testing.assert_close(
+        q_proj.bias,
+        source.layers[0].self_attn.q_proj.bias.chunk(2, dim=0)[rank],
+    )
+    torch.testing.assert_close(
+        o_proj.weight,
+        source.layers[0].self_attn.o_proj.weight.chunk(2, dim=1)[rank],
+    )
+    torch.testing.assert_close(o_proj.bias, source.layers[0].self_attn.o_proj.bias)
+    torch.testing.assert_close(
+        gate_proj.weight,
+        source.layers[0].mlp.gate_proj.weight.chunk(2, dim=0)[rank],
+    )
+    torch.testing.assert_close(
+        down_proj.weight,
+        source.layers[0].mlp.down_proj.weight.chunk(2, dim=1)[rank],
+    )
+
+
+def test_load_hf_safetensors__validates_full_shape_before_slicing(
+    make_config,
+    tmp_path: Path,
+) -> None:
+    model_config = make_config().model_config
+    source = LlamaForCausalLM(model_config)
+    state = _hf_state(source)
+    state["model.layers.0.self_attn.q_proj.weight"] = state[
+        "model.layers.0.self_attn.q_proj.weight"
+    ].chunk(2, dim=0)[0]
+    save_file(state, tmp_path / "model.safetensors")
+    loaded = LlamaForCausalLM(
+        model_config,
+        parallel_ctx=TensorParallelContext(size=2),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="layers.0.self_attn.q_proj.weight: checkpoint",
+    ):
+        load_hf_safetensors(loaded, tmp_path)

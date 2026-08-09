@@ -116,9 +116,10 @@ def test_run__rejects_slot_mapping_with_wrong_length(make_config) -> None:
         )
 
 
-def test_run__executes_real_model_prefill(make_config) -> None:
+def test_run__executes_real_model_prefill(make_config, initialize_model) -> None:
     config = make_config(kv_block_size_tokens=4)
     runner = ModelRunner(config, num_kv_blocks=1, device="cpu")
+    initialize_model(runner._model)
 
     token_ids = runner.run(
         ScheduledWork(
@@ -130,3 +131,14 @@ def test_run__executes_real_model_prefill(make_config) -> None:
 
     assert token_ids.shape == (1,)
     assert 0 <= token_ids.item() < config.model_config.vocab_size
+
+
+def test_model_runner_init__uses_rank_local_kv_heads(make_config) -> None:
+    runner = ModelRunner(
+        make_config(tensor_parallel_size=2),
+        num_kv_blocks=1,
+        device="cpu",
+        tensor_parallel_rank=1,
+    )
+
+    assert runner._kv_cache.shape == (2, 1, 2, 1, 16, 8)

@@ -28,10 +28,12 @@ def test_greedy_sampler_forward__selects_highest_logit() -> None:
 
 def test_llama_forward__writes_paged_cache_and_returns_request_logits(
     make_config,
+    initialize_model,
 ) -> None:
     config = make_config()
     model_config = config.model_config
     model = LlamaForCausalLM(model_config)
+    initialize_model(model)
     kv_cache = torch.empty(
         model_config.num_hidden_layers,
         2,
@@ -61,10 +63,12 @@ def test_llama_forward__writes_paged_cache_and_returns_request_logits(
 
 def test_llama_forward__decode_matches_full_prefill_and_writes_next_slot(
     make_config,
+    initialize_model,
 ) -> None:
     config = make_config()
     model_config = config.model_config
     model = LlamaForCausalLM(model_config)
+    initialize_model(model)
     kv_cache = torch.empty(
         model_config.num_hidden_layers,
         1,

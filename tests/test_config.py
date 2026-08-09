@@ -77,3 +77,39 @@ def test_from_hugging_face__rejects_context_length_larger_than_model_limit(
 
     with pytest.raises(ValueError, match="cannot exceed"):
         EngineConfig.from_hugging_face(tmp_path)
+
+
+def test_from_hugging_face__uses_rank_local_kv_heads(tmp_path: Path) -> None:
+    write_hugging_face_config(tmp_path)
+
+    config = EngineConfig.from_hugging_face(tmp_path, tensor_parallel_size=4)
+
+    assert config.local_num_key_value_heads == 2
+    assert config.kv_bytes_per_token == 8192
+    assert config.kv_block_size_bytes == 131_072
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            {
+                "hidden_size": 1920,
+                "num_attention_heads": 30,
+                "num_key_value_heads": 6,
+            },
+            "num_attention_heads",
+        ),
+        ({"num_key_value_heads": 7}, "num_key_value_heads"),
+        ({"intermediate_size": 8190}, "intermediate_size"),
+    ],
+)
+def test_from_hugging_face__rejects_indivisible_tensor_parallel_dimensions(
+    tmp_path: Path,
+    overrides: dict[str, int],
+    message: str,
+) -> None:
+    write_hugging_face_config(tmp_path, **overrides)
+
+    with pytest.raises(ValueError, match=message):
+        EngineConfig.from_hugging_face(tmp_path, tensor_parallel_size=4)

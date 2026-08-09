@@ -2,11 +2,25 @@ from collections.abc import Callable
 
 import pytest
 import torch
+from torch import nn
 from transformers import LlamaConfig
 
 from paged_inference.config import EngineConfig
 
 type ConfigFactory = Callable[..., EngineConfig]
+type ModelInitializer = Callable[[nn.Module], None]
+
+
+@pytest.fixture
+def initialize_model() -> ModelInitializer:
+    """Initialize an otherwise checkpoint-only model for isolated forward tests."""
+
+    def initialize(model: nn.Module) -> None:
+        with torch.no_grad():
+            for parameter in model.parameters():
+                nn.init.normal_(parameter, mean=0.0, std=0.02)
+
+    return initialize
 
 
 @pytest.fixture
@@ -37,6 +51,7 @@ def make_config() -> ConfigFactory:
             "max_context_length": overrides.pop("max_context_length", 128),
             "cache_dtype": overrides.pop("cache_dtype", torch.bfloat16),
             "kv_block_size_tokens": overrides.pop("kv_block_size_tokens", 16),
+            "tensor_parallel_size": overrides.pop("tensor_parallel_size", 1),
         }
         return EngineConfig(
             model_config=LlamaConfig(**(model_defaults | overrides)),
