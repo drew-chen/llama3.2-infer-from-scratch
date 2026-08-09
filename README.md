@@ -44,36 +44,40 @@ This is an educational implementation, not a replacement for vLLM:
 - No tensor parallelism, quantization, speculative decoding, or CUDA graphs.
 - Simple recompute preemption without priorities or cost-aware victim selection.
 - A deliberately basic Triton decode kernel with one program per query head, a
-  fixed tile configuration, and no autotuning or split-K.
+  small per-workload autotuning search, and no split-K.
 
 ## Benchmarks
 
 These measurements used Llama 3.2 1B in BF16 on an NVIDIA RTX 4080. Model loading
 was excluded. Engine results use one warmup and the median of two runs; kernel
 results run for at least 0.2 seconds. Treat them as educational comparisons rather
-than production claims.
+than production claims. Autotuning completes during warmup, so the tables report
+steady-state performance and exclude first-use tuning latency.
 
 ### Tuning notes
 
-- A small sweep varied cached-token tiles (`16`, `32`, and `64`) and Triton warps
-  (`4` and `8`).
-- The fixed `32`-token, `4`-warp configuration was fastest for the common batch-1
-  and batch-4 workloads. A `64`-token tile helped only the batch-16 stress case.
+- Runtime autotuning varies cached-token tiles (`16`, `32`, and `64`) and Triton
+  warps (`4` and `8`). Results are cached for power-of-two batch and sequence
+  buckets, model dimensions, and cache block size.
+- The first decode in a new workload bucket benchmarks all six configurations.
+  A direct RTX 4080 candidate sweep generally favored `64`-token tiles for longer
+  sequences, while the previous fixed `32`-token, `4`-warp configuration remained
+  competitive for short workloads.
 - The online softmax follows FlashAttention-2's late-normalization approach: it
   keeps the output accumulator unnormalized inside the loop and divides once at
   the end. Normalizing after every tile added divisions without a consistent
   performance benefit.
-- Autotuning and split-K were left out to keep the kernel easy to study.
+- Split-K was left out to keep the kernel easy to study.
 
 ### Paged decode kernel
 
 | Batch | Sequence | PyTorch | Triton | Speedup |
 |---:|---:|---:|---:|---:|
-| 1 | 128 | 0.149 ms | 0.120 ms | 1.24x |
-| 1 | 512 | 0.156 ms | 0.133 ms | 1.18x |
-| 4 | 128 | 0.454 ms | 0.118 ms | 3.85x |
-| 4 | 512 | 0.512 ms | 0.122 ms | 4.20x |
-| 16 | 2,048 | 1.760 ms | 0.294 ms | 5.98x |
+| 1 | 128 | 0.288 ms | 0.068 ms | 4.24x |
+| 1 | 512 | 0.292 ms | 0.075 ms | 3.89x |
+| 4 | 128 | 0.300 ms | 0.066 ms | 4.55x |
+| 4 | 512 | 0.302 ms | 0.078 ms | 3.86x |
+| 16 | 2,048 | 3.728 ms | 0.179 ms | 20.85x |
 
 Both kernels use the same SDPA prefill path. Only paged decode differs.
 
@@ -81,9 +85,9 @@ Both kernels use the same SDPA prefill path. Only paged decode differs.
 
 | Workload | PyTorch decode | Triton decode |
 |---|---:|---:|
-| 1 request, 32-token prompt, 8 output tokens | 110.1 tok/s | 114.8 tok/s |
-| 4 requests, 32-token prompts, 8 output tokens | 288.7 tok/s | 403.8 tok/s |
-| 4 requests, 64-token prompts, constrained cache | 195.5 tok/s | 230.6 tok/s |
+| 1 request, 32-token prompt, 8 output tokens | 93.4 tok/s | 127.2 tok/s |
+| 4 requests, 32-token prompts, 8 output tokens | 331.4 tok/s | 441.5 tok/s |
+| 4 requests, 64-token prompts, constrained cache | 187.1 tok/s | 251.2 tok/s |
 
 The constrained-cache workload performs one preemption and recomputes 65 tokens.
 

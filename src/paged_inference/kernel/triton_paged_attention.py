@@ -4,12 +4,28 @@ import torch
 import triton
 import triton.language as tl
 
-# A small RTX 4080 sweep favored this fixed setting for common decode batches.
-# The README records the alternatives; autotuning is intentionally out of scope.
-TOKENS_PER_ITERATION = 32
-NUM_WARPS = 4
+_AUTOTUNE_CONFIGS = [
+    triton.Config(
+        {"TOKENS_PER_ITERATION": tokens_per_iteration},
+        num_warps=num_warps,
+    )
+    for tokens_per_iteration in (16, 32, 64)
+    for num_warps in (4, 8)
+]
 
 
+@triton.autotune(
+    configs=_AUTOTUNE_CONFIGS,
+    key=[
+        "AUTOTUNE_BATCH_BUCKET",
+        "AUTOTUNE_SEQUENCE_BUCKET",
+        "NUM_QUERY_HEADS",
+        "NUM_KV_HEADS",
+        "HEAD_DIM",
+        "BLOCK_SIZE",
+    ],
+    cache_results=True,
+)
 @triton.jit
 def _paged_attention_kernel(
     queries,
@@ -18,6 +34,10 @@ def _paged_attention_kernel(
     key_cache,
     value_cache,
     output,
+    # These tuning-only buckets partition the autotuner cache but do not
+    # participate in attention math.
+    AUTOTUNE_BATCH_BUCKET: tl.constexpr,
+    AUTOTUNE_SEQUENCE_BUCKET: tl.constexpr,
     NUM_QUERY_HEADS: tl.constexpr,
     NUM_KV_HEADS: tl.constexpr,
     HEAD_DIM: tl.constexpr,
@@ -127,13 +147,18 @@ def triton_paged_attention(
         key_cache,
         value_cache,
         output,
+        # Bucket only the autotuning decision. The exact block-table size below
+        # still specializes the compiled loop bound, so bucketing changes no
+        # attention semantics and avoids retuning at every KV-block boundary.
+        AUTOTUNE_BATCH_BUCKET=triton.next_power_of_2(num_queries),
+        AUTOTUNE_SEQUENCE_BUCKET=triton.next_power_of_2(
+            block_tables.shape[1] * block_size
+        ),
         NUM_QUERY_HEADS=num_query_heads,
         NUM_KV_HEADS=num_kv_heads,
         HEAD_DIM=head_dim,
         BLOCK_SIZE=block_size,
         NUM_BLOCKS_PER_REQUEST=block_tables.shape[1],
-        TOKENS_PER_ITERATION=TOKENS_PER_ITERATION,
         PADDED_HEAD_DIM=padded_head_dim,
-        num_warps=NUM_WARPS,
     )
     return output

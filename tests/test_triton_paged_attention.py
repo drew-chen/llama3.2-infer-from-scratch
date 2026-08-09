@@ -54,11 +54,16 @@ def test_paged_attention__triton_matches_pytorch_for_variable_length_gqa_decode(
     dtype,
 ) -> None:
     inputs = make_inputs([7, 11], dtype)
+    _, key_cache, value_cache, _ = inputs
+    key_cache_before = key_cache.clone()
+    value_cache_before = value_cache.clone()
 
     expected = paged_attention(*inputs, backend="pytorch")
     actual = paged_attention(*inputs, backend="triton")
 
     assert torch.allclose(actual, expected, atol=2e-2, rtol=2e-2)
+    assert torch.equal(key_cache, key_cache_before)
+    assert torch.equal(value_cache, value_cache_before)
 
 
 @requires_cuda
