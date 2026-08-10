@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 import torch
 from torch.nn import functional as F
@@ -16,7 +18,7 @@ requires_cuda = pytest.mark.skipif(
 def make_inputs(
     sequence_lengths: list[int],
     dtype: torch.dtype,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, AttentionMetadata]:
+) -> tuple[torch.Tensor, ...]:
     torch.manual_seed(7)
     device = torch.device("cuda")
     block_size = 4
@@ -39,13 +41,13 @@ def make_inputs(
 
     queries = torch.randn(len(sequence_lengths), 4, 16, device=device, dtype=dtype)
     kv_cache = torch.randn(num_blocks, 2, 2, block_size, 16, device=device, dtype=dtype)
-    metadata = AttentionMetadata(
-        query_start_locations=torch.arange(len(sequence_lengths) + 1, device=device),
-        sequence_lengths=torch.tensor(sequence_lengths, device=device),
-        block_tables=block_tables,
-        slot_mapping=torch.empty(0, dtype=torch.long, device=device),
+    return (
+        queries,
+        kv_cache[:, 0],
+        kv_cache[:, 1],
+        torch.tensor(sequence_lengths, device=device),
+        block_tables,
     )
-    return queries, kv_cache[:, 0], kv_cache[:, 1], metadata
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
@@ -54,7 +56,7 @@ def test_paged_attention__triton_matches_pytorch_for_variable_length_gqa_decode(
     dtype,
 ) -> None:
     inputs = make_inputs([7, 11], dtype)
-    _, key_cache, value_cache, _ = inputs
+    _, key_cache, value_cache, _, _ = inputs
     key_cache_before = key_cache.clone()
     value_cache_before = value_cache.clone()
 
@@ -69,14 +71,14 @@ def test_paged_attention__triton_matches_pytorch_for_variable_length_gqa_decode(
 @requires_cuda
 def test_paged_attention__triton_handles_late_running_maximum() -> None:
     inputs = list(make_inputs([65], torch.float32))
-    queries, key_cache, _, metadata = inputs
+    queries, key_cache, _, _, block_tables = inputs
     queries.fill_(1.0)
     key_cache.zero_()
 
     # Put the largest logit in the final kernel tile so online softmax must
     # rescale the earlier unnormalized accumulator without overflowing.
     block_size = key_cache.shape[2]
-    final_block = metadata.block_tables[0, 64 // block_size]
+    final_block = block_tables[0, 64 // block_size]
     key_cache[final_block, :, 64 % block_size, :].fill_(100.0)
 
     expected = paged_attention(*inputs, backend="pytorch")
@@ -104,26 +106,21 @@ def test_paged_attention__auto_backend_falls_back_to_pytorch_on_cpu() -> None:
     queries = torch.zeros(2, 2, 4)
     kv_cache = torch.zeros(2, 2, 1, 4, 4)
     kv_cache[:, 1] = torch.arange(8.0).view(2, 1, 4, 1).expand(-1, -1, -1, 4)
-    metadata = AttentionMetadata(
-        query_start_locations=torch.tensor([0, 1, 2]),
-        sequence_lengths=torch.tensor([2, 5]),
-        block_tables=torch.tensor([[0, 0], [0, 1]]),
-        slot_mapping=torch.empty(0, dtype=torch.long),
+    inputs = (
+        queries,
+        kv_cache[:, 0],
+        kv_cache[:, 1],
+        torch.tensor([2, 5]),
+        torch.tensor([[0, 0], [0, 1]]),
     )
 
-    expected = paged_attention(
-        queries, kv_cache[:, 0], kv_cache[:, 1], metadata, backend="pytorch"
-    )
-    actual = paged_attention(
-        queries, kv_cache[:, 0], kv_cache[:, 1], metadata, backend="auto"
-    )
+    expected = paged_attention(*inputs, backend="pytorch")
+    actual = paged_attention(*inputs, backend="auto")
 
     assert torch.equal(expected[:, 0, 0], torch.tensor([0.5, 2.0]))
     assert torch.equal(actual, expected)
     with pytest.raises(ValueError, match="requires CUDA tensors"):
-        paged_attention(
-            queries, kv_cache[:, 0], kv_cache[:, 1], metadata, backend="triton"
-        )
+        paged_attention(*inputs, backend="triton")
 
 
 def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
@@ -142,16 +139,17 @@ def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
         block_tables=torch.tensor([[0], [1]]),
         slot_mapping=torch.empty(0, dtype=torch.long),
     )
-    decode_calls: list[tuple[AttentionMetadata, str]] = []
+    decode_calls: list[tuple[torch.Tensor, torch.Tensor, str]] = []
 
     def fake_paged_attention(
         decode_queries,
         _key_cache,
         _value_cache,
-        decode_metadata,
+        sequence_lengths,
+        block_tables,
         backend,
     ):
-        decode_calls.append((decode_metadata, backend))
+        decode_calls.append((sequence_lengths, block_tables, backend))
         return torch.full_like(decode_queries, 7.0)
 
     monkeypatch.setattr(attention_module, "paged_attention", fake_paged_attention)
@@ -179,10 +177,47 @@ def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
     assert torch.allclose(actual[:3], expected_prefill)
     assert torch.equal(actual[3], torch.full_like(actual[3], 7.0))
     assert len(decode_calls) == 1
-    decode_metadata, backend = decode_calls[0]
-    assert torch.equal(decode_metadata.sequence_lengths, torch.tensor([4]))
-    assert torch.equal(decode_metadata.block_tables, torch.tensor([[1]]))
+    sequence_lengths, block_tables, backend = decode_calls[0]
+    assert torch.equal(sequence_lengths, torch.tensor([4]))
+    assert torch.equal(block_tables, torch.tensor([[1]]))
     assert backend == "triton"
+
+
+def test_attention__all_decode_uses_inputs_without_gathering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import paged_inference.kernel.paged_attention as attention_module
+
+    queries = torch.randn(2, 2, 4)
+    keys = torch.randn(2, 1, 4)
+    values = torch.randn(2, 1, 4)
+    kv_cache = torch.empty(2, 2, 1, 4, 4)
+    metadata = AttentionMetadata(
+        query_start_locations=torch.tensor([0, 1, 2]),
+        sequence_lengths=torch.tensor([3, 5]),
+        block_tables=torch.tensor([[0, 0], [1, 0]]),
+        slot_mapping=torch.empty(0, dtype=torch.long),
+        is_all_decode=True,
+    )
+    expected = torch.full_like(queries, 9.0)
+    mock_paged_attention = Mock(return_value=expected)
+    monkeypatch.setattr(attention_module, "paged_attention", mock_paged_attention)
+
+    output = attention(
+        queries,
+        keys,
+        values,
+        kv_cache[:, 0],
+        kv_cache[:, 1],
+        metadata,
+    )
+
+    mock_paged_attention.assert_called_once()
+    call_args = mock_paged_attention.call_args.args
+    assert output is expected
+    assert call_args[0] is queries
+    assert call_args[3] is metadata.sequence_lengths
+    assert call_args[4] is metadata.block_tables
 
 
 def test_attention__triton_backend_uses_sdpa_for_prefill() -> None:
@@ -209,18 +244,12 @@ def test_attention__triton_backend_uses_sdpa_for_prefill() -> None:
     assert torch.isfinite(output).all()
 
 
-def test_paged_attention__rejects_prefill_queries() -> None:
-    metadata = AttentionMetadata(
-        query_start_locations=torch.tensor([0, 3]),
-        sequence_lengths=torch.tensor([3]),
-        block_tables=torch.tensor([[0]]),
-        slot_mapping=torch.empty(0, dtype=torch.long),
-    )
-
+def test_paged_attention__requires_one_query_per_request() -> None:
     with pytest.raises(ValueError, match="one decode token"):
         paged_attention(
             torch.randn(3, 2, 4),
             torch.randn(1, 1, 4, 4),
             torch.randn(1, 1, 4, 4),
-            metadata,
+            torch.tensor([3]),
+            torch.tensor([[0]]),
         )

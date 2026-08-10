@@ -20,7 +20,6 @@ from paged_inference.engine.request import EngineRequest
 from paged_inference.engine.scheduler import ScheduledWork, Scheduler
 from paged_inference.kernel.paged_attention import (
     AttentionBackend,
-    AttentionMetadata,
     paged_attention,
     write_to_paged_cache,
 )
@@ -248,28 +247,21 @@ def benchmark_paged_attention(
         )
         key_cache = kv_cache[:, 0]
         value_cache = kv_cache[:, 1]
-        metadata = AttentionMetadata(
-            query_start_locations=torch.arange(
-                0,
-                concurrency + 1,
-                device=device,
-            ),
-            sequence_lengths=torch.full((concurrency,), sequence_length, device=device),
-            block_tables=torch.arange(num_blocks, device=device).view(
-                concurrency, blocks_per_request
-            ),
-            slot_mapping=torch.empty(0, dtype=torch.long, device=device),
+        sequence_lengths = torch.full((concurrency,), sequence_length, device=device)
+        block_tables = torch.arange(num_blocks, device=device).view(
+            concurrency, blocks_per_request
         )
         for backend in ("pytorch", "triton"):
             measurement = Timer(
-                stmt="paged_attention(queries, key_cache, value_cache, metadata, "
-                "backend=backend)",
+                stmt="paged_attention(queries, key_cache, value_cache, "
+                "sequence_lengths, block_tables, backend=backend)",
                 globals={
                     "paged_attention": paged_attention,
                     "queries": queries,
                     "key_cache": key_cache,
                     "value_cache": value_cache,
-                    "metadata": metadata,
+                    "sequence_lengths": sequence_lengths,
+                    "block_tables": block_tables,
                     "backend": backend,
                 },
             ).blocked_autorange(min_run_time=min_run_time)

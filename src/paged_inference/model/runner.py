@@ -6,7 +6,10 @@ import torch
 
 from paged_inference.config import EngineConfig
 from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
+from paged_inference.kernel.paged_attention import (
+    AttentionBackend,
+    AttentionMetadata,
+)
 from paged_inference.model.layers import GreedySampler, TensorParallelContext
 from paged_inference.model.llama import LlamaForCausalLM
 from paged_inference.model.loader import load_hf_safetensors
@@ -84,6 +87,7 @@ class ModelRunner:
         positions: list[int] = []
         query_start_locations = [0]
         sequence_lengths: list[int] = []
+        is_all_decode = True
 
         # Continuous batching flattens the current work from every scheduled
         # request into one structure-of-arrays model input. Query offsets retain
@@ -101,6 +105,9 @@ class ModelRunner:
                 query_start_locations[-1] + num_scheduled_tokens
             )
             sequence_lengths.append(request.num_computed_tokens + num_scheduled_tokens)
+            is_all_decode &= (
+                request.num_computed_tokens > 0 and num_scheduled_tokens == 1
+            )
 
         if len(scheduled_work.slot_mapping) != len(input_ids):
             raise ValueError("slot mapping must contain one slot per scheduled token")
@@ -133,6 +140,7 @@ class ModelRunner:
                 device=self._device,
                 dtype=torch.long,
             ),
+            is_all_decode=is_all_decode,
         )
         logits = self._model(
             input_ids=torch.tensor(

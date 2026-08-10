@@ -100,6 +100,7 @@ def test_run__prepares_mixed_prefill_and_decode_batch(make_config) -> None:
         recording_model.metadata.slot_mapping,
         torch.tensor([4, 5, 6, 7, 8, 2]),
     )
+    assert not recording_model.metadata.is_all_decode
     assert torch.equal(token_ids, torch.tensor([1, 0]))
 
 

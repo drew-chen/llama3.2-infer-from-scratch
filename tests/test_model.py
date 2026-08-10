@@ -99,6 +99,7 @@ def test_llama_forward__decode_matches_full_prefill_and_writes_next_slot(
             sequence_lengths=torch.tensor([4]),
             block_tables=block_tables,
             slot_mapping=torch.tensor([3]),
+            is_all_decode=True,
         ),
     )
 
