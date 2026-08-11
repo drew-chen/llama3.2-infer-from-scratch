@@ -11,7 +11,8 @@ The diagram's editable source is [assets/design.excalidraw](assets/design.excali
 ## Features
 
 - Synchronous `LLM.generate()` API for offline batches.
-- Llama 3.2 model with grouped-query attention, RoPE, RMSNorm, and a gated MLP.
+- Llama 3.2 1B and 3B models with grouped-query attention, RoPE, RMSNorm, and a
+  gated MLP.
 - Hugging Face configuration, tokenizer, and local safetensors loading.
 - Continuous batching with a paged KV cache, block tables, and slot mappings.
 - Recompute preemption when the cache cannot grow a running request.
@@ -19,6 +20,20 @@ The diagram's editable source is [assets/design.excalidraw](assets/design.excali
 - PyTorch reference and Triton kernels for paged decode attention.
 - Single-node tensor parallelism with one spawned NCCL worker per GPU.
 - Greedy next-token selection (`argmax`) from tensor-parallel rank zero.
+
+## Run Llama 3.2 3B
+
+After following the download steps in [operations.md](operations.md), pass the
+local checkpoint directory to `LLM`:
+
+```python
+from paged_inference import LLM
+
+with LLM("models/Llama-3.2-3B-Instruct", kv_cache_memory_bytes=64 * 1024**2) as llm:
+    print(llm.generate(["The capital of France is"], max_new_tokens=8)[0].text)
+```
+
+The 1B checkpoint is also supported.
 
 ## How it works
 
@@ -57,12 +72,20 @@ This is an educational implementation, not a replacement for vLLM:
 
 ## Benchmarks
 
-These measurements used Llama 3.2 1B in BF16 on an NVIDIA RTX 4080. Model loading
-was excluded. Kernel results run for at least 0.2 seconds. The end-to-end stages
-were each warmed three times, then measured over ten runs with rotating execution
-order. Treat them as educational comparisons rather than production claims.
-Autotuning completes during warmup, so the tables report steady-state performance
-and exclude first-use tuning latency.
+Both benchmark scripts now default to `models/Llama-3.2-3B-Instruct`:
+
+```bash
+uv run python benchmarks/benchmark_engine.py
+uv run --no-project --with vllm==0.27.1 python benchmarks/benchmark_vllm.py
+```
+
+Use `--model-path` to benchmark another local checkpoint. The measurements below
+used Llama 3.2 3B in BF16 on an NVIDIA RTX 4080. Model loading was excluded.
+Kernel results ran for at least 0.2 seconds. The end-to-end paths were each
+warmed three times, then measured over ten runs with rotating execution order.
+Treat them as educational comparisons rather than production claims. Autotuning
+completes during warmup, so the tables report steady-state performance and
+exclude first-use tuning latency.
 
 ### Tuning notes
 
@@ -83,34 +106,29 @@ and exclude first-use tuning latency.
 
 | Batch | Sequence | PyTorch | Triton | Speedup |
 |---:|---:|---:|---:|---:|
-| 1 | 128 | 0.288 ms | 0.068 ms | 4.24x |
-| 1 | 512 | 0.292 ms | 0.075 ms | 3.89x |
-| 4 | 128 | 0.300 ms | 0.066 ms | 4.55x |
-| 4 | 512 | 0.302 ms | 0.078 ms | 3.86x |
-| 16 | 2,048 | 3.728 ms | 0.179 ms | 20.85x |
+| 1 | 128 | 0.256 ms | 0.027 ms | 9.31x |
+| 1 | 512 | 0.260 ms | 0.042 ms | 6.22x |
+| 4 | 128 | 0.271 ms | 0.029 ms | 9.41x |
+| 4 | 512 | 0.334 ms | 0.050 ms | 6.72x |
+| 16 | 2,048 | 6.560 ms | 0.240 ms | 27.33x |
 
 Both kernels use the same SDPA prefill path. Only paged decode differs.
 
-### End-to-end optimization progression
+### End-to-end inference
 
 The two short, routing-sensitive workloads use a 32-token prompt and generate 8
 tokens per request. The longer workload uses a 128-token prompt and generates 32
 tokens per request, checking that the result holds when attention work and the
-number of decode steps increase. The stages differ only in decode attention and
-routing. The first two retain the general mixed-batch routing path. The final
-stage recognizes an all-decode batch, where query row ``i`` already belongs to
-request row ``i``, and avoids identity gathers and the matching output scatter.
+number of decode steps increase. Both paths include direct all-decode routing and
+differ only in the paged decode-attention backend.
 
 | Version | Batch of 1 | Batch of 4 | Batch of 4, longer | Batch of 4, constrained cache |
 |---|---:|---:|---:|---:|
-| PyTorch reference | 10.45 ms | 11.82 ms | 12.23 ms | 21.60 ms |
-| Triton paged decode | 7.31 ms | 8.34 ms | 8.35 ms | 15.30 ms |
-| + Direct decode routing | **5.53 ms** | **5.73 ms** | **5.71 ms** | **11.45 ms** |
+| PyTorch paged decode | 18.63 ms | 19.84 ms | 20.72 ms | 38.10 ms |
+| Triton paged decode | **11.67 ms** | **12.14 ms** | **12.37 ms** | **24.52 ms** |
 
 Values are time per output token (TPOT); lower is better. Triton reduces TPOT by
-about 29–32% relative to the PyTorch reference. Direct decode routing removes a
-further 24–32% relative to Triton with general routing, for a total reduction of
-47–53%.
+about 36–40% relative to the PyTorch reference.
 
 The constrained-cache workload performs one preemption and recomputes 65 tokens.
 
@@ -122,8 +140,8 @@ synchronous API does not expose TPOT.
 
 | Runtime | Batch of 1 | Batch of 4 | Batch of 4, longer |
 |---|---:|---:|---:|
-| This engine, Triton + direct routing | 45.40 ms | 49.49 ms | 195.10 ms |
-| vLLM 0.27.1, eager | **38.34 ms** | **38.91 ms** | **153.51 ms** |
+| This engine, Triton + direct routing | 96.32 ms | 104.37 ms | **425.99 ms** |
+| vLLM 0.27.1, eager | **85.83 ms** | **90.08 ms** | 704.79 ms |
 
 Both used three warmups and the median of ten runs. The vLLM timer includes
 prompt submission, which biases the comparison slightly against vLLM,
@@ -147,6 +165,7 @@ environment to reproduce the external baseline.
 - [Standalone Llama 3.2 implementation from *Build a Large Language Model (From
   Scratch)*](https://github.com/rasbt/LLMs-from-scratch/blob/main/ch05/07_gpt_to_llama/standalone-llama32.ipynb)
 - [Meta Llama 3.2 1B Instruct model card](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct)
+- [Meta Llama 3.2 3B Instruct model card](https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct)
 
 ## Operations
 

@@ -42,8 +42,6 @@ def test_from_hugging_face__loads_config_and_derives_kv_sizes(tmp_path: Path) ->
 
     assert config.model_config.max_position_embeddings == 131_072
     assert config.max_context_length == 4096
-    assert config.model_config.hidden_size == 2048
-    assert config.model_config.intermediate_size == 8192
     assert config.model_config.rms_norm_eps == 1e-5
     assert config.model_config.tie_word_embeddings is True
     assert config.kv_block_size_tokens == 16

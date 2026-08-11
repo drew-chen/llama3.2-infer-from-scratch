@@ -145,9 +145,6 @@ class LLM:
     def __exit__(self, *_args: object) -> None:
         self.shutdown()
 
-    def __del__(self) -> None:
-        self.shutdown()
-
     def generate(
         self,
         prompts: list[str],

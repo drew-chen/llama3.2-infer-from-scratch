@@ -79,7 +79,7 @@ def _paged_attention_kernel(
         block_offsets = token_offsets % BLOCK_SIZE
         physical_blocks = tl.load(
             block_tables + query_idx * NUM_BLOCKS_PER_REQUEST + logical_blocks,
-            mask=token_offsets < sequence_length,
+            mask=token_mask,
             other=0,
         )
         cache_offsets = (
