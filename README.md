@@ -58,10 +58,11 @@ This is an educational implementation, not a replacement for vLLM:
 ## Benchmarks
 
 These measurements used Llama 3.2 1B in BF16 on an NVIDIA RTX 4080. Model loading
-was excluded. Engine results use one warmup and the median of two runs; kernel
-results run for at least 0.2 seconds. Treat them as educational comparisons rather
-than production claims. Autotuning completes during warmup, so the tables report
-steady-state performance and exclude first-use tuning latency.
+was excluded. Kernel results run for at least 0.2 seconds. The end-to-end stages
+were each warmed three times, then measured over ten runs with rotating execution
+order. Treat them as educational comparisons rather than production claims.
+Autotuning completes during warmup, so the tables report steady-state performance
+and exclude first-use tuning latency.
 
 ### Tuning notes
 
@@ -90,20 +91,47 @@ steady-state performance and exclude first-use tuning latency.
 
 Both kernels use the same SDPA prefill path. Only paged decode differs.
 
-### End-to-end throughput
+### End-to-end optimization progression
 
-| Workload | PyTorch decode | Triton decode |
-|---|---:|---:|
-| 1 request, 32-token prompt, 8 output tokens | 93.4 tok/s | 127.2 tok/s |
-| 4 requests, 32-token prompts, 8 output tokens | 331.4 tok/s | 441.5 tok/s |
-| 4 requests, 64-token prompts, constrained cache | 187.1 tok/s | 251.2 tok/s |
+The two short, routing-sensitive workloads use a 32-token prompt and generate 8
+tokens per request. The longer workload uses a 128-token prompt and generates 32
+tokens per request, checking that the result holds when attention work and the
+number of decode steps increase. The stages differ only in decode attention and
+routing. The first two retain the general mixed-batch routing path. The final
+stage recognizes an all-decode batch, where query row ``i`` already belongs to
+request row ``i``, and avoids identity gathers and the matching output scatter.
+
+| Version | Batch of 1 | Batch of 4 | Batch of 4, longer | Batch of 4, constrained cache |
+|---|---:|---:|---:|---:|
+| PyTorch reference | 10.45 ms | 11.82 ms | 12.23 ms | 21.60 ms |
+| Triton paged decode | 7.31 ms | 8.34 ms | 8.35 ms | 15.30 ms |
+| + Direct decode routing | **5.53 ms** | **5.73 ms** | **5.71 ms** | **11.45 ms** |
+
+Values are time per output token (TPOT); lower is better. Triton reduces TPOT by
+about 29–32% relative to the PyTorch reference. Direct decode routing removes a
+further 24–32% relative to Triton with general routing, for a total reduction of
+47–53%.
 
 The constrained-cache workload performs one preemption and recomputes 65 tokens.
 
-`benchmarks/benchmark_vllm.py` provides a comparable eager vLLM run without making
-vLLM a project dependency. vLLM should be substantially faster because it uses a
-production stack of fused kernels, optimized metadata, scheduling, and optional
-CUDA graphs.
+### External vLLM baseline
+
+The current engine was also compared with vLLM 0.27.1 in eager mode, without
+CUDA graphs or prefix caching. These are whole-request latencies because vLLM's
+synchronous API does not expose TPOT.
+
+| Runtime | Batch of 1 | Batch of 4 | Batch of 4, longer |
+|---|---:|---:|---:|
+| This engine, Triton + direct routing | 45.40 ms | 49.49 ms | 195.10 ms |
+| vLLM 0.27.1, eager | **38.34 ms** | **38.91 ms** | **153.51 ms** |
+
+Both used three warmups and the median of ten runs. The vLLM timer includes
+prompt submission, which biases the comparison slightly against vLLM,
+especially for the short workloads.
+The constrained-cache case is omitted because its forced-preemption policy is
+specific to this engine. Run
+[`benchmarks/benchmark_vllm.py`](benchmarks/benchmark_vllm.py) in its isolated
+environment to reproduce the external baseline.
 
 ## References
 

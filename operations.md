@@ -64,7 +64,7 @@ Compare the PyTorch and Triton decode paths:
 
 ```bash
 uv run python benchmarks/benchmark_engine.py \
-  --warmups 1 --runs 2 --min-run-time 0.2
+  --warmups 3 --runs 10 --min-run-time 0.2
 ```
 
 Optionally compare against vLLM in an isolated environment:

@@ -146,7 +146,8 @@ def benchmark_engine(
 ) -> list[dict[str, object]]:
     scenarios = [
         Scenario("single_request", 1, 32, 8, 128),
-        Scenario("continuous_batch_4", 4, 32, 8, 128),
+        Scenario("batch_4", 4, 32, 8, 128),
+        Scenario("batch_4_long", 4, 128, 32, 128),
         Scenario("cache_pressure_4", 4, 64, 8, 18),
     ]
     output: list[dict[str, object]] = []
@@ -314,8 +315,8 @@ def parse_args() -> argparse.Namespace:
         default=Path("models/Llama-3.2-1B-Instruct"),
     )
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--warmups", type=int, default=1)
-    parser.add_argument("--runs", type=int, default=2)
+    parser.add_argument("--warmups", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--min-run-time", type=float, default=0.2)
     return parser.parse_args()
 
