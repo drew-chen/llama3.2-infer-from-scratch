@@ -39,11 +39,12 @@ The 1B checkpoint is also supported.
 
 1. Tokenize and submit every prompt in the offline batch.
 2. Schedule requests and allocate physical KV-cache blocks.
-3. Broadcast the scheduled work through multiprocessing pipes to one worker per
-   tensor-parallel rank. This path is also used when the parallel size is one.
-4. Each worker runs its local Q/K/V and MLP shards on a contiguous CUDA device,
-   writes new vectors to its rank-local paged KV cache, and participates in NCCL
-   reductions after row-parallel projections.
+3. Run scheduled work directly on the GPU for a tensor-parallel size of one.
+   Larger tensor-parallel groups broadcast it through multiprocessing pipes to
+   one worker per rank.
+4. Each execution rank runs its local Q/K/V and MLP shards on a contiguous CUDA
+   device and writes new vectors to its rank-local paged KV cache. Multi-GPU
+   ranks also participate in NCCL reductions after row-parallel projections.
 5. Use causal SDPA for full prefill or recomputation, and paged attention for
    one-token decode.
 6. Return rank zero's sampled tokens to the parent, release finished requests,
@@ -79,13 +80,14 @@ uv run python benchmarks/benchmark_engine.py
 uv run --no-project --with vllm==0.27.1 python benchmarks/benchmark_vllm.py
 ```
 
-Use `--model-path` to benchmark another local checkpoint. The measurements below
-used Llama 3.2 3B in BF16 on an NVIDIA RTX 4080. Model loading was excluded.
-Kernel results ran for at least 0.2 seconds. The end-to-end paths were each
-warmed three times, then measured over ten runs with rotating execution order.
-Treat them as educational comparisons rather than production claims. Autotuning
-completes during warmup, so the tables report steady-state performance and
-exclude first-use tuning latency.
+Use `--model-path` to benchmark another local checkpoint. The benchmarks below
+used Llama 3.2 3B in BF16 on an NVIDIA RTX 4080. The Triton kernel uses FP32 for
+attention scores and output accumulation. Model loading was excluded. Kernel
+results ran for at least 0.2 seconds. Each end-to-end path called the public
+`LLM.generate()` API, was warmed three times, and was then measured over ten
+runs. Treat the results as educational comparisons rather than production
+claims. Autotuning completes during warmup, so the tables report steady-state
+performance and exclude first-use tuning latency.
 
 ### Tuning notes
 
@@ -106,46 +108,48 @@ exclude first-use tuning latency.
 
 | Batch | Sequence | PyTorch | Triton | Speedup |
 |---:|---:|---:|---:|---:|
-| 1 | 128 | 0.256 ms | 0.027 ms | 9.31x |
-| 1 | 512 | 0.260 ms | 0.042 ms | 6.22x |
-| 4 | 128 | 0.271 ms | 0.029 ms | 9.41x |
-| 4 | 512 | 0.334 ms | 0.050 ms | 6.72x |
-| 16 | 2,048 | 6.560 ms | 0.240 ms | 27.33x |
+| 1 | 128 | 0.274 ms | 0.021 ms | 13.26x |
+| 1 | 512 | 0.261 ms | 0.021 ms | 12.60x |
+| 4 | 128 | 0.270 ms | 0.021 ms | 12.97x |
+| 4 | 512 | 0.340 ms | 0.028 ms | 12.33x |
+| 16 | 2,048 | 6.559 ms | 0.217 ms | 30.20x |
 
 Both kernels use the same SDPA prefill path. Only paged decode differs.
 
-### End-to-end inference
+### End-to-end `LLM.generate()`
 
-The two short, routing-sensitive workloads use a 32-token prompt and generate 8
-tokens per request. The longer workload uses a 128-token prompt and generates 32
-tokens per request, checking that the result holds when attention work and the
-number of decode steps increase. Both paths include direct all-decode routing and
-differ only in the paged decode-attention backend.
+The two short workloads use the same 37-token text prompt and generate 8 tokens
+per request. The longer workload uses a 145-token text prompt and generates 32
+tokens per request. The constrained-cache workload uses a 64-token prompt and
+an 18-block cache. Every cell is median whole-batch latency and includes
+tokenization, request submission, model execution, and output decoding. Model
+construction and loading happen before the timer.
 
-| Version | Batch of 1 | Batch of 4 | Batch of 4, longer | Batch of 4, constrained cache |
+| Single-GPU execution | Batch of 1 | Batch of 4 | Batch of 4, longer | Batch of 4, constrained cache |
 |---|---:|---:|---:|---:|
-| PyTorch paged decode | 18.63 ms | 19.84 ms | 20.72 ms | 38.10 ms |
-| Triton paged decode | **11.67 ms** | **12.14 ms** | **12.37 ms** | **24.52 ms** |
+| Spawned world-size-one worker (previous path) | 97.81 ms | 110.87 ms | 442.25 ms | 200.63 ms |
+| Direct in-process execution (current path) | **96.63 ms** | **109.63 ms** | **437.56 ms** | **198.90 ms** |
+| Benefit from bypassing TP=1 multiprocessing | **1.2%** | **1.1%** | **1.1%** | **0.9%** |
 
-Values are time per output token (TPOT); lower is better. Triton reduces TPOT by
-about 36–40% relative to the PyTorch reference.
+The direct path primarily removes process, pipe, and world-size-one NCCL
+complexity. Its steady-state latency benefit is measurable but modest.
 
 The constrained-cache workload performs one preemption and recomputes 65 tokens.
 
 ### External vLLM baseline
 
 The current engine was also compared with vLLM 0.27.1 in eager mode, without
-CUDA graphs or prefix caching. These are whole-request latencies because vLLM's
-synchronous API does not expose TPOT.
+CUDA graphs or prefix caching. Both benchmarks time their public `generate()`
+methods with the same text prompts and include tokenization and detokenization.
+They use the same BF16 KV-cache byte budget; model construction and loading are
+excluded.
 
 | Runtime | Batch of 1 | Batch of 4 | Batch of 4, longer |
 |---|---:|---:|---:|
-| This engine, Triton + direct routing | 96.32 ms | 104.37 ms | **425.99 ms** |
-| vLLM 0.27.1, eager | **85.83 ms** | **90.08 ms** | 704.79 ms |
+| This engine, direct TP=1 | 96.63 ms | 109.63 ms | 437.56 ms |
+| vLLM 0.27.1, eager | **85.81 ms** | **94.32 ms** | **392.44 ms** |
 
-Both used three warmups and the median of ten runs. The vLLM timer includes
-prompt submission, which biases the comparison slightly against vLLM,
-especially for the short workloads.
+Both used three warmups and the median of ten runs.
 The constrained-cache case is omitted because its forced-preemption policy is
 specific to this engine. Run
 [`benchmarks/benchmark_vllm.py`](benchmarks/benchmark_vllm.py) in its isolated

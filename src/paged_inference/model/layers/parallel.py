@@ -25,17 +25,15 @@ class TensorParallelContext:
         if not 0 <= self.rank < self.size:
             raise ValueError(f"rank must be in [0, {self.size}), got {self.rank}")
 
+    def local_size(self, size: int, name: str) -> int:
+        """Return one rank's share of an evenly partitioned dimension."""
+
+        if size % self.size != 0:
+            raise ValueError(f"{name} must be divisible by tensor_parallel_size")
+        return size // self.size
+
 
 DEFAULT_PARALLEL_CTX = TensorParallelContext()
-
-
-def _validate_partition(
-    size: int,
-    parallel_ctx: TensorParallelContext,
-    name: str,
-) -> None:
-    if size % parallel_ctx.size != 0:
-        raise ValueError(f"{name} must be divisible by tensor_parallel_size")
 
 
 class ColumnParallelLinear(nn.Module):
@@ -55,11 +53,10 @@ class ColumnParallelLinear(nn.Module):
         parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
         super().__init__()
-        _validate_partition(out_features, parallel_ctx, "out_features")
         self.in_features = in_features
         self.out_features = out_features
         self.parallel_ctx = parallel_ctx
-        self.local_out_features = out_features // parallel_ctx.size
+        self.local_out_features = parallel_ctx.local_size(out_features, "out_features")
         self.weight = nn.Parameter(torch.empty(self.local_out_features, in_features))
         if bias:
             self.bias = nn.Parameter(torch.empty(self.local_out_features))
@@ -89,11 +86,10 @@ class RowParallelLinear(nn.Module):
         parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
         super().__init__()
-        _validate_partition(in_features, parallel_ctx, "in_features")
         self.in_features = in_features
         self.out_features = out_features
         self.parallel_ctx = parallel_ctx
-        self.local_in_features = in_features // parallel_ctx.size
+        self.local_in_features = parallel_ctx.local_size(in_features, "in_features")
         self.weight = nn.Parameter(torch.empty(out_features, self.local_in_features))
         if bias:
             self.bias = nn.Parameter(torch.empty(out_features))

@@ -11,7 +11,7 @@ from paged_inference.engine.core import EngineCore
 from paged_inference.engine.kv_cache import KVCacheManager
 from paged_inference.engine.request import EngineRequest
 from paged_inference.engine.scheduler import Scheduler
-from paged_inference.executor import MultiProcExecutor
+from paged_inference.executor import LocalExecutor, MultiProcExecutor
 from paged_inference.input_processor import InputProcessor
 from paged_inference.output_processor import OutputProcessor, RequestOutput
 
@@ -21,39 +21,13 @@ class LLM:
 
     def __init__(
         self,
-        model_path: str | Path | None = None,
+        model_path: str | Path,
         *,
-        kv_cache_memory_bytes: int | None = None,
+        kv_cache_memory_bytes: int,
         device: torch.device | str = "cuda",
         tensor_parallel_size: int = 1,
-        engine_core: EngineCore | None = None,
-        input_processor: InputProcessor | None = None,
-        output_processor: OutputProcessor | None = None,
     ) -> None:
-        self._executor: MultiProcExecutor | None = None
-        if engine_core is not None:
-            if (
-                model_path is not None
-                or kv_cache_memory_bytes is not None
-                or tensor_parallel_size != 1
-            ):
-                raise ValueError(
-                    "model_path, kv_cache_memory_bytes, and a non-default "
-                    "tensor_parallel_size cannot be combined with engine_core"
-                )
-            if input_processor is None:
-                raise ValueError("input_processor is required with engine_core")
-            self._engine_config: EngineConfig | None = None
-            self._max_cached_tokens: int | None = None
-            self._engine_core = engine_core
-            self._input_processor = input_processor
-            self._output_processor = output_processor or OutputProcessor()
-            return
-
-        if model_path is None or kv_cache_memory_bytes is None:
-            raise ValueError(
-                "model_path and kv_cache_memory_bytes are required without engine_core"
-            )
+        self._executor: LocalExecutor | MultiProcExecutor | None = None
         if not isinstance(kv_cache_memory_bytes, int) or isinstance(
             kv_cache_memory_bytes, bool
         ):
@@ -61,31 +35,35 @@ class LLM:
         if kv_cache_memory_bytes <= 0:
             raise ValueError("kv_cache_memory_bytes must be positive")
 
-        self._engine_config = EngineConfig.from_hugging_face(
+        engine_config = EngineConfig.from_hugging_face(
             model_path,
             tensor_parallel_size=tensor_parallel_size,
         )
         # TODO: Make the byte budget optional by profiling model weights,
         # peak forward-pass memory, and available device memory at startup.
-        num_kv_blocks = kv_cache_memory_bytes // self._engine_config.kv_block_size_bytes
+        num_kv_blocks = kv_cache_memory_bytes // engine_config.kv_block_size_bytes
         if num_kv_blocks == 0:
             raise ValueError(
                 "kv_cache_memory_bytes must fit at least one physical block "
-                f"({self._engine_config.kv_block_size_bytes} bytes)"
+                f"({engine_config.kv_block_size_bytes} bytes)"
             )
-        self._max_cached_tokens = (
-            num_kv_blocks * self._engine_config.kv_block_size_tokens
+        self._max_context_length: int | None = engine_config.max_context_length
+        self._max_cached_tokens: int | None = (
+            num_kv_blocks * engine_config.kv_block_size_tokens
         )
 
         resolved_device = self._validate_device(device, tensor_parallel_size)
-        self._executor = MultiProcExecutor(
-            self._engine_config,
+        executor_type = (
+            LocalExecutor if tensor_parallel_size == 1 else MultiProcExecutor
+        )
+        self._executor = executor_type(
+            engine_config,
             num_kv_blocks,
             model_path,
             resolved_device,
         )
-        scheduler = Scheduler(KVCacheManager(self._engine_config, num_kv_blocks))
-        eos_token_id = self._engine_config.model_config.eos_token_id
+        scheduler = Scheduler(KVCacheManager(engine_config, num_kv_blocks))
+        eos_token_id = engine_config.model_config.eos_token_id
         eos_token_ids = (
             set(eos_token_id)
             if isinstance(eos_token_id, list)
@@ -99,6 +77,24 @@ class LLM:
         tokenizer = AutoTokenizer.from_pretrained(model_path)
         self._input_processor = InputProcessor(tokenizer)
         self._output_processor = OutputProcessor(tokenizer)
+
+    @classmethod
+    def from_components(
+        cls,
+        engine_core: EngineCore,
+        input_processor: InputProcessor,
+        output_processor: OutputProcessor | None = None,
+    ) -> Self:
+        """Build an LLM around supplied components without loading a model."""
+
+        instance = cls.__new__(cls)
+        instance._executor = None
+        instance._max_context_length = None
+        instance._max_cached_tokens = None
+        instance._engine_core = engine_core
+        instance._input_processor = input_processor
+        instance._output_processor = output_processor or OutputProcessor()
+        return instance
 
     @staticmethod
     def _validate_device(
@@ -181,14 +177,14 @@ class LLM:
     def _validate_requests(self, requests: list[EngineRequest]) -> None:
         """Validate the complete batch before submitting any request."""
 
-        if self._engine_config is None:
+        if self._max_context_length is None:
             return
         for request in requests:
             total_tokens = len(request.prompt_token_ids) + request.max_new_tokens
-            if total_tokens > self._engine_config.max_context_length:
+            if total_tokens > self._max_context_length:
                 raise ValueError(
                     "prompt and generated tokens exceed max_context_length "
-                    f"({self._engine_config.max_context_length})"
+                    f"({self._max_context_length})"
                 )
             max_cached_tokens = total_tokens - 1
             if (

@@ -5,7 +5,7 @@ import socket
 import time
 import traceback
 from contextlib import suppress
-from multiprocessing.connection import Connection, wait
+from multiprocessing import connection as mp_connection
 from pathlib import Path
 from typing import Self
 
@@ -18,6 +18,7 @@ from paged_inference.kernel.paged_attention import AttentionBackend
 from paged_inference.model.runner import ModelRunner
 
 _SHUTDOWN_TIMEOUT_SECONDS = 5.0
+_RESPONSE_TIMEOUT_SECONDS = 300.0
 
 
 def _find_available_port() -> int:
@@ -29,7 +30,7 @@ def _find_available_port() -> int:
 
 
 def _worker_main(
-    connection: Connection,
+    connection: mp_connection.Connection,
     config: EngineConfig,
     num_kv_blocks: int,
     model_path: str | Path,
@@ -88,6 +89,48 @@ def _worker_main(
         connection.close()
 
 
+class LocalExecutor:
+    """Run a model directly in the caller for single-GPU inference."""
+
+    def __init__(
+        self,
+        config: EngineConfig,
+        num_kv_blocks: int,
+        model_path: str | Path,
+        device: torch.device | str = "cuda",
+        attention_backend: AttentionBackend = "auto",
+    ) -> None:
+        if config.tensor_parallel_size != 1:
+            raise ValueError("LocalExecutor requires tensor_parallel_size=1")
+        self._runner: ModelRunner | None = ModelRunner(
+            config,
+            num_kv_blocks,
+            device,
+            model_path=model_path,
+            attention_backend=attention_backend,
+        )
+
+    def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
+        """Execute one scheduled batch in the caller process."""
+
+        if self._runner is None:
+            raise RuntimeError("LocalExecutor has been shut down")
+        return self._runner.run(scheduled_work)
+
+    def shutdown(self) -> None:
+        """Release the model; repeated calls are safe."""
+
+        self._runner = None
+
+    close = shutdown
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.shutdown()
+
+
 class MultiProcExecutor:
     """Drive one spawned NCCL model worker per tensor-parallel rank.
 
@@ -105,7 +148,7 @@ class MultiProcExecutor:
         attention_backend: AttentionBackend = "auto",
     ) -> None:
         self._closed = True
-        self._connections: list[Connection] = []
+        self._connections: list[mp_connection.Connection] = []
         self._processes: list[mp.Process] = []
         if num_kv_blocks <= 0:
             raise ValueError("num_kv_blocks must be positive")
@@ -216,19 +259,39 @@ class MultiProcExecutor:
         }
         responses: dict[int, tuple[str, int, object]] = {}
         while pending:
-            ready_connections = wait(pending)
-            for connection in ready_connections:
-                pending.remove(connection)
-                try:
-                    response = connection.recv()
-                except EOFError as error:
-                    rank = connection_ranks[connection]
+            ready_connections = mp_connection.wait(
+                pending, timeout=_RESPONSE_TIMEOUT_SECONDS
+            )
+            if not ready_connections:
+                dead_ranks = [
+                    rank
+                    for rank, process in enumerate(self._processes)
+                    if not process.is_alive()
+                ]
+                if dead_ranks:
                     raise RuntimeError(
-                        f"tensor-parallel worker {rank} exited without a response"
+                        "tensor-parallel workers exited without a response: "
+                        f"{dead_ranks}"
+                    )
+                raise TimeoutError(
+                    "timed out waiting for tensor-parallel worker responses"
+                )
+            for ready_connection in ready_connections:
+                pending.remove(ready_connection)
+                expected_rank = connection_ranks[ready_connection]
+                try:
+                    response = ready_connection.recv()
+                except EOFError as error:
+                    raise RuntimeError(
+                        f"tensor-parallel worker {expected_rank} exited without a response"
                     ) from error
                 if not isinstance(response, tuple) or len(response) != 3:
                     raise RuntimeError(f"invalid worker response: {response!r}")
                 kind, rank, payload = response
+                if rank != expected_rank:
+                    raise RuntimeError(
+                        f"worker connection {expected_rank} reported rank {rank}"
+                    )
                 if kind == "error":
                     raise RuntimeError(
                         f"tensor-parallel worker {rank} failed:\n{payload}"

@@ -45,9 +45,10 @@ if __name__ == "__main__":
 
 Set `tensor_parallel_size=2` (or larger) to use that many visible, contiguous
 GPUs. `device="cuda:1"` makes GPU 1 the first rank and maps later ranks to GPUs
-2, 3, and so on. The context manager shuts down workers and their NCCL process
-groups; call `llm.shutdown()` when a context manager is not convenient.
-The `__main__` guard is required because model workers use Python's `spawn`
+2, 3, and so on. The context manager releases the local model or shuts down
+multi-GPU workers and their NCCL process groups; call `llm.shutdown()` when a
+context manager is not convenient. The `__main__` guard is required for
+tensor-parallel sizes above one because model workers use Python's `spawn`
 start method.
 
 The 1B checkpoint remains supported; download it with `--model-size 1B` and
@@ -65,7 +66,7 @@ uv run pytest
 
 ## Benchmark
 
-Compare the PyTorch and Triton decode paths:
+Benchmark the public `LLM.generate()` path and the PyTorch and Triton kernels:
 
 ```bash
 uv run python benchmarks/benchmark_engine.py \

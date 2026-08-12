@@ -6,66 +6,21 @@ import json
 import math
 import statistics
 import time
-import uuid
-from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from benchmark_workloads import END_TO_END_SCENARIOS, EndToEndScenario
 from torch.utils.benchmark import Timer
+from transformers import AutoTokenizer
 
+import paged_inference.llm as llm_module
+from paged_inference import LLM
 from paged_inference.config import EngineConfig
-from paged_inference.engine.core import EngineCore
-from paged_inference.engine.kv_cache import KVCacheManager
-from paged_inference.engine.request import EngineRequest
-from paged_inference.engine.scheduler import ScheduledWork, Scheduler
+from paged_inference.executor import MultiProcExecutor
 from paged_inference.kernel.paged_attention import (
-    AttentionBackend,
     paged_attention,
     write_to_paged_cache,
 )
-from paged_inference.model.runner import ModelRunner
-
-
-@dataclass(frozen=True, slots=True)
-class Scenario:
-    name: str
-    concurrency: int
-    prompt_tokens: int
-    output_tokens: int
-    num_kv_blocks: int
-
-
-class BenchmarkScheduler(Scheduler):
-    """Record recompute preemptions without changing scheduling behavior."""
-
-    def __init__(self, kv_cache_manager: KVCacheManager) -> None:
-        super().__init__(kv_cache_manager)
-        self.num_preemptions = 0
-        self.num_recomputed_tokens = 0
-        self._preempted_request_ids: set[uuid.UUID] = set()
-
-    def schedule(self) -> ScheduledWork:
-        previously_running = list(self._running_requests)
-        previously_computed = {
-            request.request_id: request.num_computed_tokens
-            for request in previously_running
-        }
-        work = super().schedule()
-
-        for request in previously_running:
-            if (
-                previously_computed.get(request.request_id, 0) > 0
-                and request.num_computed_tokens == 0
-            ):
-                self.num_preemptions += 1
-                self._preempted_request_ids.add(request.request_id)
-
-        for request in work.requests:
-            if request.request_id in self._preempted_request_ids:
-                self.num_recomputed_tokens += request.num_scheduled_tokens
-                self._preempted_request_ids.remove(request.request_id)
-
-        return work
 
 
 def synchronize(device: torch.device) -> None:
@@ -73,56 +28,29 @@ def synchronize(device: torch.device) -> None:
         torch.cuda.synchronize(device)
 
 
-def make_requests(scenario: Scenario, vocab_size: int) -> list[EngineRequest]:
-    prompt = [
-        token_id % vocab_size for token_id in range(1, scenario.prompt_tokens + 1)
-    ]
-    return [
-        EngineRequest(
-            request_id=uuid.uuid4(),
-            prompt_token_ids=prompt.copy(),
-            max_new_tokens=scenario.output_tokens,
-        )
-        for _ in range(scenario.concurrency)
-    ]
-
-
-def run_engine_once(
-    scenario: Scenario,
-    config: EngineConfig,
-    model_runner: ModelRunner,
+def run_generate_once(
+    scenario: EndToEndScenario,
+    llm: LLM,
     device: torch.device,
 ) -> dict[str, float | int]:
-    scheduler = BenchmarkScheduler(
-        KVCacheManager(config, num_kv_blocks=scenario.num_kv_blocks)
-    )
-    engine = EngineCore(scheduler, model_runner)
-    requests = make_requests(scenario, config.model_config.vocab_size)
-    for request in requests:
-        engine.add_request(request)
+    """Time one complete public ``LLM.generate`` call."""
 
+    prompts = [scenario.prompt] * scenario.concurrency
     synchronize(device)
     started_at = time.perf_counter()
-    step_seconds: list[float] = []
-    while engine.has_work():
-        step_started_at = time.perf_counter()
-        engine.step()
-        synchronize(device)
-        step_seconds.append(time.perf_counter() - step_started_at)
+    outputs = llm.generate(
+        prompts,
+        max_new_tokens=scenario.output_tokens,
+    )
+    synchronize(device)
     elapsed_seconds = time.perf_counter() - started_at
 
-    first_step_seconds = step_seconds[0]
-    decode_seconds = max(0.0, elapsed_seconds - first_step_seconds)
-    decode_intervals = max(1, scenario.output_tokens - 1)
+    if any(len(output.token_ids) != scenario.output_tokens for output in outputs):
+        raise RuntimeError("generation stopped before the requested output length")
     total_output_tokens = scenario.concurrency * scenario.output_tokens
     return {
-        "ttft_ms": first_step_seconds * 1_000,
-        "tpot_ms": decode_seconds * 1_000 / decode_intervals,
         "request_latency_ms": elapsed_seconds * 1_000,
         "output_tokens_per_second": total_output_tokens / elapsed_seconds,
-        "engine_steps": len(step_seconds),
-        "preemptions": scheduler.num_preemptions,
-        "recomputed_tokens": scheduler.num_recomputed_tokens,
     }
 
 
@@ -137,36 +65,72 @@ def median_results(results: list[dict[str, float | int]]) -> dict[str, float | i
     return medians
 
 
-def benchmark_engine(
+def _load_llm(
+    mode: str,
+    model_path: Path,
     config: EngineConfig,
-    model_runner: ModelRunner,
     device: torch.device,
-    warmups: int,
-    runs: int,
-) -> list[dict[str, object]]:
-    scenarios = [
-        Scenario("single_request", 1, 32, 8, 128),
-        Scenario("batch_4", 4, 32, 8, 128),
-        Scenario("batch_4_long", 4, 128, 32, 128),
-        Scenario("cache_pressure_4", 4, 64, 8, 18),
-    ]
-    output: list[dict[str, object]] = []
-    for scenario in scenarios:
-        for _ in range(warmups):
-            run_engine_once(scenario, config, model_runner, device)
-        results = [
-            run_engine_once(scenario, config, model_runner, device) for _ in range(runs)
-        ]
-        output.append(
-            {
-                "scenario": scenario.name,
-                "concurrency": scenario.concurrency,
-                "prompt_tokens_per_request": scenario.prompt_tokens,
-                "output_tokens_per_request": scenario.output_tokens,
-                "num_kv_blocks": scenario.num_kv_blocks,
-                **median_results(results),
-            }
+    num_kv_blocks: int,
+) -> LLM:
+    """Load the current direct path or the former world-size-one worker path."""
+
+    original_local_executor = llm_module.LocalExecutor
+    if mode == "world_size_one_worker":
+        llm_module.LocalExecutor = MultiProcExecutor
+    try:
+        return LLM(
+            model_path,
+            kv_cache_memory_bytes=num_kv_blocks * config.kv_block_size_bytes,
+            device=device,
         )
+    finally:
+        llm_module.LocalExecutor = original_local_executor
+
+
+def benchmark_generate(
+    mode: str,
+    args: argparse.Namespace,
+    config: EngineConfig,
+    device: torch.device,
+) -> list[dict[str, object]]:
+    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
+    output: list[dict[str, object]] = []
+    for num_kv_blocks in dict.fromkeys(
+        scenario.num_kv_blocks for scenario in END_TO_END_SCENARIOS
+    ):
+        llm = _load_llm(
+            mode,
+            args.model_path,
+            config,
+            device,
+            num_kv_blocks,
+        )
+        scenarios = [
+            scenario
+            for scenario in END_TO_END_SCENARIOS
+            if scenario.num_kv_blocks == num_kv_blocks
+        ]
+        for scenario in scenarios:
+            for _ in range(args.warmups):
+                run_generate_once(scenario, llm, device)
+            results = [
+                run_generate_once(scenario, llm, device) for _ in range(args.runs)
+            ]
+            output.append(
+                {
+                    "scenario": scenario.name,
+                    "concurrency": scenario.concurrency,
+                    "prompt_tokens_per_request": len(tokenizer.encode(scenario.prompt)),
+                    "output_tokens_per_request": scenario.output_tokens,
+                    "num_kv_blocks": scenario.num_kv_blocks,
+                    **median_results(results),
+                }
+            )
+        llm.shutdown()
+        del llm
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
     return output
 
 
@@ -278,35 +242,6 @@ def benchmark_paged_attention(
     return output
 
 
-def benchmark_engine_backend(
-    backend: AttentionBackend,
-    args: argparse.Namespace,
-    config: EngineConfig,
-    device: torch.device,
-) -> list[dict[str, object]]:
-    """Load one runner and benchmark an explicitly selected attention backend."""
-
-    model_runner = ModelRunner(
-        config,
-        num_kv_blocks=128,
-        device=device,
-        model_path=args.model_path,
-        attention_backend=backend,
-    )
-    results = benchmark_engine(
-        config,
-        model_runner,
-        device,
-        warmups=args.warmups,
-        runs=args.runs,
-    )
-    del model_runner
-    gc.collect()
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-    return results
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -331,9 +266,9 @@ def main() -> None:
         if device.type == "cuda"
         else str(device),
         "model_path": str(args.model_path),
-        "engine": {
-            backend: benchmark_engine_backend(backend, args, config, device)
-            for backend in ("pytorch", "triton")
+        "generate": {
+            mode: benchmark_generate(mode, args, config, device)
+            for mode in ("world_size_one_worker", "direct")
         },
         "cache_write": benchmark_cache_writes(
             config,

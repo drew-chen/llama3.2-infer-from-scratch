@@ -96,8 +96,8 @@ def write_model_weights(directory: Path) -> None:
 
 def make_test_llm(engine_core: FakeEngineCore) -> LLM:
     tokenizer = StubTokenizer()
-    return LLM(
-        engine_core=engine_core,  # type: ignore[arg-type]
+    return LLM.from_components(
+        engine_core,  # type: ignore[arg-type]
         input_processor=InputProcessor(tokenizer),  # type: ignore[arg-type]
         output_processor=OutputProcessor(tokenizer),
     )
@@ -133,7 +133,7 @@ def test_generate__rejects_batch_exceeding_context_length(
         "paged_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
-    monkeypatch.setattr("paged_inference.llm.MultiProcExecutor", FakeExecutor)
+    monkeypatch.setattr("paged_inference.llm.LocalExecutor", FakeExecutor)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     llm = LLM(tmp_path, kv_cache_memory_bytes=4096)
@@ -221,7 +221,7 @@ def test_llm_shutdown__is_idempotent(
         "paged_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
-    monkeypatch.setattr("paged_inference.llm.MultiProcExecutor", FakeExecutor)
+    monkeypatch.setattr("paged_inference.llm.LocalExecutor", FakeExecutor)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     llm = LLM(tmp_path, kv_cache_memory_bytes=4096)

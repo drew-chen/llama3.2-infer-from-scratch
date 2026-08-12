@@ -10,29 +10,19 @@ import statistics
 import time
 from pathlib import Path
 
-KV_CACHE_BYTES = 128 * 512 * 1024
-SCENARIOS = (
-    ("single_request", 1, 32, 8),
-    ("batch_4", 4, 32, 8),
-    ("batch_4_long", 4, 128, 32),
-)
+from benchmark_workloads import END_TO_END_SCENARIOS, EndToEndScenario
 
 
 def run_once(
     llm,
     sampling_params,
-    batch_size: int,
-    prompt_tokens: int,
-    output_tokens: int,
+    scenario: EndToEndScenario,
 ) -> tuple[float, float]:
     """Return whole-batch latency in milliseconds and output-token throughput."""
 
     import torch
 
-    prompts = [
-        {"prompt_token_ids": list(range(1, prompt_tokens + 1))}
-        for _ in range(batch_size)
-    ]
+    prompts = [scenario.prompt] * scenario.concurrency
 
     torch.cuda.synchronize()
     started_at = time.perf_counter()
@@ -41,9 +31,6 @@ def run_once(
     elapsed_seconds = time.perf_counter() - started_at
 
     generated_tokens = sum(len(output.outputs[0].token_ids) for output in outputs)
-    expected_tokens = batch_size * output_tokens
-    if generated_tokens != expected_tokens:
-        raise RuntimeError(f"expected {expected_tokens} tokens, got {generated_tokens}")
 
     return elapsed_seconds * 1_000, generated_tokens / elapsed_seconds
 
@@ -66,44 +53,59 @@ def main() -> None:
     try:
         import torch
         import vllm
+        from transformers import AutoConfig, AutoTokenizer
         from vllm import LLM, SamplingParams
     except ImportError as error:
         raise SystemExit(
             "vLLM is not installed; run this script in a separate vLLM environment."
         ) from error
 
+    model_config = AutoConfig.from_pretrained(args.model_path)
+    kv_cache_bytes = (
+        128
+        * 16
+        * 2
+        * model_config.num_hidden_layers
+        * model_config.num_key_value_heads
+        * model_config.head_dim
+        * 2  # BF16 bytes.
+    )
+    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
+    max_model_len = max(
+        len(tokenizer.encode(scenario.prompt)) + scenario.output_tokens
+        for scenario in END_TO_END_SCENARIOS[:-1]
+    )
     llm = LLM(
         model=str(args.model_path),
         dtype="bfloat16",
         enforce_eager=True,
         enable_prefix_caching=False,
-        kv_cache_memory_bytes=KV_CACHE_BYTES,
-        max_model_len=max(prompt + output for _, _, prompt, output in SCENARIOS),
-        max_num_seqs=max(batch_size for _, batch_size, _, _ in SCENARIOS),
+        kv_cache_memory_bytes=kv_cache_bytes,
+        max_model_len=max_model_len,
+        max_num_seqs=max(
+            scenario.concurrency for scenario in END_TO_END_SCENARIOS[:-1]
+        ),
         seed=0,
     )
 
     results = []
-    for name, batch_size, prompt_tokens, output_tokens in SCENARIOS:
+    for scenario in END_TO_END_SCENARIOS[:-1]:
         sampling_params = SamplingParams(
             temperature=0.0,
-            max_tokens=output_tokens,
-            ignore_eos=True,
-            detokenize=False,
+            max_tokens=scenario.output_tokens,
         )
         for _ in range(args.warmups):
-            run_once(llm, sampling_params, batch_size, prompt_tokens, output_tokens)
+            run_once(llm, sampling_params, scenario)
         measurements = [
-            run_once(llm, sampling_params, batch_size, prompt_tokens, output_tokens)
-            for _ in range(args.runs)
+            run_once(llm, sampling_params, scenario) for _ in range(args.runs)
         ]
         latencies, throughputs = zip(*measurements, strict=True)
         results.append(
             {
-                "scenario": name,
-                "concurrency": batch_size,
-                "prompt_tokens_per_request": prompt_tokens,
-                "output_tokens_per_request": output_tokens,
+                "scenario": scenario.name,
+                "concurrency": scenario.concurrency,
+                "prompt_tokens_per_request": len(tokenizer.encode(scenario.prompt)),
+                "output_tokens_per_request": scenario.output_tokens,
                 "request_latency_ms": statistics.median(latencies),
                 "output_tokens_per_second": statistics.median(throughputs),
             }

@@ -34,19 +34,6 @@ class LlamaForCausalLM(nn.Module):
             raise ValueError(
                 "num_attention_heads must be divisible by num_key_value_heads"
             )
-        if config.num_attention_heads % parallel_ctx.size != 0:
-            raise ValueError(
-                "num_attention_heads must be divisible by tensor_parallel_size"
-            )
-        if config.num_key_value_heads % parallel_ctx.size != 0:
-            raise ValueError(
-                "num_key_value_heads must be divisible by tensor_parallel_size"
-            )
-        if config.intermediate_size % parallel_ctx.size != 0:
-            raise ValueError(
-                "intermediate_size must be divisible by tensor_parallel_size"
-            )
-
         self.parallel_ctx = parallel_ctx
 
         self.embed_tokens = nn.Embedding(

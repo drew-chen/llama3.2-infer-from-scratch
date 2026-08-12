@@ -30,16 +30,12 @@ class LlamaAttention(nn.Module):
         parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
         super().__init__()
-        if config.num_attention_heads % parallel_ctx.size != 0:
-            raise ValueError(
-                "num_attention_heads must be divisible by tensor_parallel_size"
-            )
-        if config.num_key_value_heads % parallel_ctx.size != 0:
-            raise ValueError(
-                "num_key_value_heads must be divisible by tensor_parallel_size"
-            )
-        self.num_attention_heads = config.num_attention_heads // parallel_ctx.size
-        self.num_key_value_heads = config.num_key_value_heads // parallel_ctx.size
+        self.num_attention_heads = parallel_ctx.local_size(
+            config.num_attention_heads, "num_attention_heads"
+        )
+        self.num_key_value_heads = parallel_ctx.local_size(
+            config.num_key_value_heads, "num_key_value_heads"
+        )
         self.head_dim = config.head_dim
         self.attention_backend = attention_backend
 

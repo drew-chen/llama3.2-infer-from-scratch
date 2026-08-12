@@ -7,9 +7,18 @@ from safetensors.torch import save_file
 
 from paged_inference.engine.request import EngineRequest
 from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.executor import MultiProcExecutor
+from paged_inference.executor import LocalExecutor, MultiProcExecutor
 from paged_inference.model.llama import LlamaForCausalLM
 from paged_inference.model.runner import ModelRunner
+
+
+def test_local_executor__rejects_tensor_parallel_config(make_config) -> None:
+    with pytest.raises(ValueError, match="tensor_parallel_size=1"):
+        LocalExecutor(
+            make_config(tensor_parallel_size=2),
+            num_kv_blocks=1,
+            model_path="unused",
+        )
 
 
 @pytest.mark.skipif(
