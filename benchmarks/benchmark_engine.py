@@ -22,6 +22,9 @@ from paged_inference.kernel.paged_attention import (
     write_to_paged_cache,
 )
 
+GENERATE_MODES = ("world_size_one_worker", "direct")
+GENERATE_MODE_ORDERS = (GENERATE_MODES, tuple(reversed(GENERATE_MODES)))
+
 
 def synchronize(device: torch.device) -> None:
     if device.type == "cuda":
@@ -87,14 +90,16 @@ def _load_llm(
         llm_module.LocalExecutor = original_local_executor
 
 
-def benchmark_generate(
+def benchmark_generate_pass(
     mode: str,
     args: argparse.Namespace,
     config: EngineConfig,
     device: torch.device,
-) -> list[dict[str, object]]:
-    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
-    output: list[dict[str, object]] = []
+    runs: int,
+) -> dict[str, list[dict[str, float | int]]]:
+    """Collect one contiguous block of samples for a generate mode."""
+
+    measurements: dict[str, list[dict[str, float | int]]] = {}
     for num_kv_blocks in dict.fromkeys(
         scenario.num_kv_blocks for scenario in END_TO_END_SCENARIOS
     ):
@@ -113,25 +118,56 @@ def benchmark_generate(
         for scenario in scenarios:
             for _ in range(args.warmups):
                 run_generate_once(scenario, llm, device)
-            results = [
-                run_generate_once(scenario, llm, device) for _ in range(args.runs)
+            measurements[scenario.name] = [
+                run_generate_once(scenario, llm, device) for _ in range(runs)
             ]
-            output.append(
-                {
-                    "scenario": scenario.name,
-                    "concurrency": scenario.concurrency,
-                    "prompt_tokens_per_request": len(tokenizer.encode(scenario.prompt)),
-                    "output_tokens_per_request": scenario.output_tokens,
-                    "num_kv_blocks": scenario.num_kv_blocks,
-                    **median_results(results),
-                }
-            )
         llm.shutdown()
         del llm
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
-    return output
+    return measurements
+
+
+def benchmark_generate_modes(
+    args: argparse.Namespace,
+    config: EngineConfig,
+    device: torch.device,
+) -> dict[str, list[dict[str, object]]]:
+    """Measure both modes in balanced A-B then B-A order."""
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
+    samples = {
+        mode: {scenario.name: [] for scenario in END_TO_END_SCENARIOS}
+        for mode in GENERATE_MODES
+    }
+    runs_per_pass = args.runs // len(GENERATE_MODE_ORDERS)
+    for mode_order in GENERATE_MODE_ORDERS:
+        for mode in mode_order:
+            pass_samples = benchmark_generate_pass(
+                mode,
+                args,
+                config,
+                device,
+                runs_per_pass,
+            )
+            for scenario_name, measurements in pass_samples.items():
+                samples[mode][scenario_name].extend(measurements)
+
+    return {
+        mode: [
+            {
+                "scenario": scenario.name,
+                "concurrency": scenario.concurrency,
+                "prompt_tokens_per_request": len(tokenizer.encode(scenario.prompt)),
+                "output_tokens_per_request": scenario.output_tokens,
+                "num_kv_blocks": scenario.num_kv_blocks,
+                **median_results(samples[mode][scenario.name]),
+            }
+            for scenario in END_TO_END_SCENARIOS
+        ]
+        for mode in GENERATE_MODES
+    }
 
 
 def benchmark_cache_writes(
@@ -258,6 +294,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.runs <= 0 or args.runs % len(GENERATE_MODE_ORDERS) != 0:
+        raise ValueError("runs must be a positive even number for balanced A/B order")
     device = torch.device(args.device)
     config = EngineConfig.from_hugging_face(args.model_path)
 
@@ -266,10 +304,8 @@ def main() -> None:
         if device.type == "cuda"
         else str(device),
         "model_path": str(args.model_path),
-        "generate": {
-            mode: benchmark_generate(mode, args, config, device)
-            for mode in ("world_size_one_worker", "direct")
-        },
+        "generate_order": [list(order) for order in GENERATE_MODE_ORDERS],
+        "generate": benchmark_generate_modes(args, config, device),
         "cache_write": benchmark_cache_writes(
             config,
             device,

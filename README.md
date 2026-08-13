@@ -155,6 +155,32 @@ specific to this engine. Run
 [`benchmarks/benchmark_vllm.py`](benchmarks/benchmark_vllm.py) in its isolated
 environment to reproduce the external baseline.
 
+### Tensor parallelism on Modal
+
+The historical RTX 4080 tables above remain the local, single-GPU baseline. A
+separate Modal run compared TP=1 and TP=2 on the same pair of NVIDIA L4 GPUs,
+and compared both configurations with vLLM 0.27.1. Each configuration was
+warmed once and measured three times in each position of a globally balanced
+forward/reverse order (six samples total). The table reports median whole-batch
+latency; higher throughput is equivalent because every run generated the same
+fixed number of tokens.
+
+| Runtime | Batch of 1 | Batch of 4 | Batch of 4, longer |
+|---|---:|---:|---:|
+| This engine, TP=1 | 235.90 ms (33.91 tok/s) | 253.82 ms (126.08 tok/s) | 1,004.56 ms (127.42 tok/s) |
+| This engine, TP=2 | 245.25 ms (32.62 tok/s) | 271.70 ms (117.78 tok/s) | 1,060.05 ms (120.75 tok/s) |
+| vLLM 0.27.1, TP=1 | 217.76 ms (36.74 tok/s) | 255.52 ms (125.23 tok/s) | 954.43 ms (134.11 tok/s) |
+| vLLM 0.27.1, TP=2 | **188.98 ms (42.33 tok/s)** | **238.25 ms (134.31 tok/s)** | **842.40 ms (151.95 tok/s)** |
+
+All project TP=1 and TP=2 passes produced identical greedy token IDs. For this
+small model and workload, our TP=2 path was 3.8–6.6% slower than TP=1: the
+extra collective communication outweighed the smaller per-GPU matrix work.
+The allocated L4 pair did not expose GPU peer-to-peer access to vLLM, so its
+TP=2 workers also fell back to NCCL/PyNCCL communication. These results validate
+correctness and expose current scaling behavior; they are not a claim that TP=2
+should speed up every model. See [operations.md](operations.md) for the single
+command that reproduces the comparison.
+
 ## References
 
 - [Efficient Memory Management for Large Language Model Serving with

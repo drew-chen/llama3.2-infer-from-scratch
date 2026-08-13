@@ -79,3 +79,61 @@ Optionally compare against vLLM in an isolated environment:
 uv run --no-project --with vllm==0.27.1 \
   python benchmarks/benchmark_vllm.py
 ```
+
+## Test tensor parallelism on Modal
+
+The checked-in Modal app provides two single-node, two-GPU validation paths. It
+constructs a cached Python 3.14 image from this project's `uv.lock`; no
+Dockerfile or container registry is required.
+
+Install and authenticate the Modal CLI, then run the fast integration test:
+
+```bash
+uv tool install modal
+modal setup
+modal run modal_tp.py --mode correctness
+```
+
+This requests two co-located L4 GPUs and runs the tiny dense-versus-TP=2 test in
+`tests/test_executor.py`. Pass `--full-suite` to run every test on the same
+machine.
+
+For a real-checkpoint comparison, export a Hugging Face token that has access to
+the gated Meta model. The app passes it to the download function as a Modal
+Secret; it is not added to the image or repository:
+
+```bash
+export HF_TOKEN=hf_your_read_token
+modal run modal_tp.py --mode model
+```
+
+The model command downloads Llama 3.2 3B Instruct once to the
+`distributed-paged-inference-models` Modal Volume. It runs TP=1 and TP=2 in
+balanced A-B then B-A order, requires identical greedy token IDs, and prints
+concise JSON containing startup time, median whole-batch latency, and
+output-token throughput. Raw samples and token IDs are used for validation but
+are not retained as a result artifact. Customize the workload with `--warmups`
+and `--runs-per-pass`.
+
+Compare this engine with vLLM at TP=1 and TP=2 on the same two-GPU container:
+
+```bash
+HF_TOKEN="$(uv run hf auth token)" modal run modal_vllm.py
+```
+
+The comparison keeps the project and vLLM in isolated Python environments. It
+balances both engine order and TP-size order, using `--runs-per-pass` samples
+for each position. Both engines use the same checkpoint, prompts, output
+lengths, BF16 dtype, and per-GPU KV-cache byte budget. This single command is
+the source for both the TP=1 versus TP=2 and vLLM comparison tables; there is no
+need to also run `modal_tp.py --mode model` when publishing benchmark results.
+The wrapper disables vLLM's optional FlashInfer sampler so its native greedy
+sampler runs without requiring an NVIDIA compiler in the slim runtime image.
+
+The same benchmark can be run on any local multi-GPU host:
+
+```bash
+uv run python benchmarks/benchmark_tensor_parallel.py \
+  --model-path models/Llama-3.2-3B-Instruct \
+  --tensor-parallel-size 2
+```

@@ -26,3 +26,7 @@ END_TO_END_SCENARIOS = (
     EndToEndScenario("batch_4_long", 4, " ".join([_BASE_PROMPT] * 8), 32, 128),
     EndToEndScenario("cache_pressure_4", 4, _CACHE_PRESSURE_PROMPT, 8, 18),
 )
+
+# vLLM manages its cache capacity dynamically, so the forced-preemption scenario
+# is meaningful only for this educational engine.
+COMPARABLE_END_TO_END_SCENARIOS = END_TO_END_SCENARIOS[:-1]
