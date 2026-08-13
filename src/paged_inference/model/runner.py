@@ -105,9 +105,10 @@ class ModelRunner:
                 query_start_locations[-1] + num_scheduled_tokens
             )
             sequence_lengths.append(request.num_computed_tokens + num_scheduled_tokens)
-            is_all_decode &= (
-                request.num_computed_tokens > 0 and num_scheduled_tokens == 1
-            )
+            # A cached prompt is ready for decode only when there is exactly one
+            # new token to process.
+            is_decode = not request.is_prefill and num_scheduled_tokens == 1
+            is_all_decode &= is_decode
 
         if len(scheduled_work.slot_mapping) != len(input_ids):
             raise ValueError("slot mapping must contain one slot per scheduled token")

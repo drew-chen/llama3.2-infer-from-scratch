@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+import torch
 
 from paged_inference.config import EngineConfig
 
@@ -85,6 +86,26 @@ def test_from_hugging_face__uses_rank_local_kv_heads(tmp_path: Path) -> None:
     assert config.local_num_key_value_heads == 2
     assert config.kv_bytes_per_token == 8192
     assert config.kv_block_size_bytes == 131_072
+
+
+@pytest.mark.parametrize("name", ["max_context_length", "kv_block_size_tokens"])
+@pytest.mark.parametrize("value", [0, -1])
+def test_engine_config__requires_positive_sizes(
+    make_config, name: str, value: int
+) -> None:
+    with pytest.raises(ValueError, match=f"{name} must be positive"):
+        make_config(**{name: value})
+
+
+@pytest.mark.parametrize("name", ["max_context_length", "kv_block_size_tokens"])
+def test_engine_config__requires_integer_sizes(make_config, name: str) -> None:
+    with pytest.raises(TypeError, match=f"{name} must be an integer"):
+        make_config(**{name: True})
+
+
+def test_engine_config__requires_floating_point_cache_dtype(make_config) -> None:
+    with pytest.raises(ValueError, match="cache_dtype must be floating point"):
+        make_config(cache_dtype=torch.int64)
 
 
 @pytest.mark.parametrize(

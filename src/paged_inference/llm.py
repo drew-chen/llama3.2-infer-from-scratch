@@ -53,6 +53,9 @@ class LLM:
         )
 
         resolved_device = self._validate_device(device, tensor_parallel_size)
+        tokenizer = AutoTokenizer.from_pretrained(model_path)
+        self._input_processor = InputProcessor(tokenizer)
+        self._output_processor = OutputProcessor(tokenizer)
         executor_type = (
             LocalExecutor if tensor_parallel_size == 1 else MultiProcExecutor
         )
@@ -74,9 +77,6 @@ class LLM:
             self._executor,
             eos_token_ids=eos_token_ids,
         )
-        tokenizer = AutoTokenizer.from_pretrained(model_path)
-        self._input_processor = InputProcessor(tokenizer)
-        self._output_processor = OutputProcessor(tokenizer)
 
     @classmethod
     def from_components(

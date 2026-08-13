@@ -21,7 +21,21 @@ class EngineConfig:
     tensor_parallel_size: int = 1
 
     def __post_init__(self) -> None:
-        """Validate dimensions partitioned across tensor-parallel ranks."""
+        """Validate engine settings and tensor-parallel dimensions."""
+
+        for name, value in (
+            ("max_context_length", self.max_context_length),
+            ("kv_block_size_tokens", self.kv_block_size_tokens),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise TypeError(f"{name} must be an integer")
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
+
+        if not isinstance(self.cache_dtype, torch.dtype):
+            raise TypeError("cache_dtype must be a torch dtype")
+        if not self.cache_dtype.is_floating_point:
+            raise ValueError("cache_dtype must be floating point")
 
         if not isinstance(self.tensor_parallel_size, int) or isinstance(
             self.tensor_parallel_size, bool
