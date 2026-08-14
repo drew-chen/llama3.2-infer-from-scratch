@@ -56,47 +56,47 @@ class LlamaRotaryEmbedding(nn.Module):
     @staticmethod
     def _apply_llama3_scaling(
         frequencies: torch.Tensor,
-        rope_scaling: dict[str, object],
+        rope_parameters: dict[str, object],
     ) -> torch.Tensor:
         """Apply Llama 3's wavelength-dependent scaling to base RoPE frequencies."""
 
-        rope_type = rope_scaling.get(
+        rope_type = rope_parameters.get(
             "rope_type",
-            rope_scaling.get("type", "default"),
+            rope_parameters.get("type", "default"),
         )
         if rope_type == "default":
             return frequencies
         if rope_type != "llama3":
             raise ValueError(f"unsupported RoPE scaling type: {rope_type}")
 
-        factor = float(rope_scaling["factor"])
-        low_frequency_factor = float(rope_scaling["low_freq_factor"])
-        high_frequency_factor = float(rope_scaling["high_freq_factor"])
-        original_context_length = int(rope_scaling["original_max_position_embeddings"])
+        factor = float(rope_parameters["factor"])
+        low_frequency_factor = float(rope_parameters["low_freq_factor"])
+        high_frequency_factor = float(rope_parameters["high_freq_factor"])
+        original_context_length = int(
+            rope_parameters["original_max_position_embeddings"]
+        )
 
         wavelengths = 2 * math.pi / frequencies
         low_frequency_wavelength = original_context_length / low_frequency_factor
         high_frequency_wavelength = original_context_length / high_frequency_factor
-        # Llama 3 stretches low frequencies for longer contexts and smoothly
-        # interpolates the frequencies near the original context boundary.
-        scaled_frequencies = torch.where(
-            wavelengths > low_frequency_wavelength,
-            frequencies / factor,
-            frequencies,
-        )
         smooth_factor = (
             original_context_length / wavelengths - low_frequency_factor
         ) / (high_frequency_factor - low_frequency_factor)
-        smoothed_frequencies = (
-            1 - smooth_factor
-        ) * scaled_frequencies / factor + smooth_factor * scaled_frequencies
-        medium_frequency = (wavelengths >= high_frequency_wavelength) & (
-            wavelengths <= low_frequency_wavelength
+        interpolated_frequencies = (
+            (1 - smooth_factor) * frequencies / factor
+            + smooth_factor * frequencies
         )
+
+        # Preserve high frequencies, stretch low frequencies, and transition
+        # smoothly between the two around the original context length.
         return torch.where(
-            medium_frequency,
-            smoothed_frequencies,
-            scaled_frequencies,
+            wavelengths < high_frequency_wavelength,
+            frequencies,
+            torch.where(
+                wavelengths > low_frequency_wavelength,
+                frequencies / factor,
+                interpolated_frequencies,
+            ),
         )
 
     def forward(

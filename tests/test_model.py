@@ -1,4 +1,8 @@
+import pytest
 import torch
+from transformers.models.llama.modeling_llama import (
+    LlamaRotaryEmbedding as TransformersLlamaRotaryEmbedding,
+)
 
 from paged_inference.kernel.paged_attention import AttentionMetadata
 from paged_inference.model.layers import GreedySampler, LlamaRotaryEmbedding
@@ -16,6 +20,42 @@ def test_rotary_embedding_forward__position_zero_returns_one_and_zero(
     assert sin.shape == (3, 8)
     assert torch.equal(cos[0], torch.ones(8))
     assert torch.equal(sin[0], torch.zeros(8))
+
+
+@pytest.mark.parametrize(
+    "rope_parameters",
+    [
+        {"rope_theta": 500_000.0, "rope_type": "default"},
+        {
+            "rope_theta": 500_000.0,
+            "rope_type": "llama3",
+            "factor": 8.0,
+            "low_freq_factor": 1.0,
+            "high_freq_factor": 4.0,
+            "original_max_position_embeddings": 128,
+        },
+    ],
+    ids=["default", "llama3"],
+)
+def test_rotary_embedding_forward__matches_transformers(
+    make_config,
+    rope_parameters,
+) -> None:
+    config = make_config(
+        max_position_embeddings=1024,
+        max_context_length=1024,
+        rope_parameters=rope_parameters,
+    ).model_config
+    positions = torch.tensor([0, 1, 127, 128, 1023])
+
+    actual_cos, actual_sin = LlamaRotaryEmbedding(config)(positions)
+    reference_cos, reference_sin = TransformersLlamaRotaryEmbedding(config)(
+        torch.zeros(1, positions.numel(), config.hidden_size),
+        positions.unsqueeze(0),
+    )
+
+    torch.testing.assert_close(actual_cos, reference_cos.squeeze(0))
+    torch.testing.assert_close(actual_sin, reference_sin.squeeze(0))
 
 
 def test_greedy_sampler_forward__selects_highest_logit() -> None:
