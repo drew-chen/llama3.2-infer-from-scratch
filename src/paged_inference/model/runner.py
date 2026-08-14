@@ -22,8 +22,8 @@ class ModelRunner:
         self,
         config: EngineConfig,
         num_kv_blocks: int,
+        model_path: str | Path,
         device: torch.device | str = "cuda",
-        model_path: str | Path | None = None,
         attention_backend: AttentionBackend = "auto",
         tensor_parallel_rank: int = 0,
     ) -> None:
@@ -40,8 +40,7 @@ class ModelRunner:
                 rank=tensor_parallel_rank,
             ),
         )
-        if model_path is not None:
-            load_hf_safetensors(model, model_path)
+        load_hf_safetensors(model, model_path)
         self._model = model.to(
             device=self._device,
             dtype=model_config.dtype or torch.get_default_dtype(),

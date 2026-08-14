@@ -1,6 +1,7 @@
 """Load Hugging Face Llama weights into the educational model."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -16,7 +17,15 @@ _INDEX_FILENAME = "model.safetensors.index.json"
 _WEIGHTS_FILENAME = "model.safetensors"
 
 
-def _checkpoint_weight_map(model_path: Path) -> dict[str, Path]:
+@dataclass(frozen=True, slots=True)
+class _TensorLoad:
+    """Connect one model parameter to its Hugging Face tensor."""
+
+    model_name: str
+    checkpoint_name: str
+
+
+def _tensor_file_map(model_path: Path) -> dict[str, Path]:
     """Map Hugging Face tensor names to their safetensors files."""
 
     if not model_path.is_dir():
@@ -35,7 +44,7 @@ def _checkpoint_weight_map(model_path: Path) -> dict[str, Path]:
         return dict.fromkeys(checkpoint.keys(), checkpoint_file)
 
 
-def _parameter_module(
+def _find_owning_module(
     modules: dict[str, torch.nn.Module], parameter_name: str
 ) -> tuple[torch.nn.Module | None, str]:
     """Return the owning module and final component of a state-dict name."""
@@ -44,7 +53,59 @@ def _parameter_module(
     return modules.get(module_name), local_name
 
 
-def _full_parameter_shape(
+def _hf_tensor_name(
+    model_name: str,
+    tied_embeddings: bool,
+    available_tensors: dict[str, Path],
+) -> str:
+    """Translate a local state-dict name to its Hugging Face name."""
+
+    if model_name == "lm_head.weight":
+        return model_name
+
+    checkpoint_name = f"model.{model_name}"
+    if (
+        tied_embeddings
+        and model_name == "embed_tokens.weight"
+        and checkpoint_name not in available_tensors
+    ):
+        # Tied checkpoints may store the shared weight under either name.
+        return "lm_head.weight"
+    return checkpoint_name
+
+
+def _group_tensors_by_checkpoint(
+    model: LlamaForCausalLM,
+    available_tensors: dict[str, Path],
+) -> dict[Path, list[_TensorLoad]]:
+    """Group the model's parameters by the checkpoint file that contains them."""
+
+    tied_embeddings = model.lm_head.weight is model.embed_tokens.weight
+    tensors_by_checkpoint: dict[Path, list[_TensorLoad]] = {}
+
+    for model_name in model.state_dict():
+        if tied_embeddings and model_name == "lm_head.weight":
+            # Loading embed_tokens.weight also updates this shared parameter.
+            continue
+
+        checkpoint_name = _hf_tensor_name(
+            model_name,
+            tied_embeddings,
+            available_tensors,
+        )
+        try:
+            checkpoint_file = available_tensors[checkpoint_name]
+        except KeyError as error:
+            raise ValueError(f"missing checkpoint tensor: {checkpoint_name}") from error
+
+        tensors_by_checkpoint.setdefault(checkpoint_file, []).append(
+            _TensorLoad(model_name, checkpoint_name)
+        )
+
+    return tensors_by_checkpoint
+
+
+def _expected_checkpoint_shape(
     module: torch.nn.Module | None,
     local_name: str,
     local_tensor: torch.Tensor,
@@ -61,7 +122,7 @@ def _full_parameter_shape(
     return local_tensor.shape
 
 
-def _materialize_parameter(
+def _read_local_tensor(
     module: torch.nn.Module | None,
     local_name: str,
     checkpoint_slice,
@@ -79,63 +140,69 @@ def _materialize_parameter(
     return checkpoint_slice[:]
 
 
+def _load_parameter(
+    parameter: _TensorLoad,
+    model_state: dict[str, torch.Tensor],
+    modules: dict[str, torch.nn.Module],
+    checkpoint,
+) -> None:
+    """Validate and copy one checkpoint tensor into its model parameter."""
+
+    target = model_state[parameter.model_name]
+    module, local_name = _find_owning_module(modules, parameter.model_name)
+    checkpoint_slice = checkpoint.get_slice(parameter.checkpoint_name)
+    checkpoint_shape = torch.Size(checkpoint_slice.get_shape())
+    expected_shape = _expected_checkpoint_shape(module, local_name, target)
+
+    if checkpoint_shape != expected_shape:
+        raise ValueError(
+            "checkpoint tensor shape mismatch: "
+            f"{parameter.model_name}: checkpoint {tuple(checkpoint_shape)}, "
+            f"model {tuple(expected_shape)}"
+        )
+
+    target.copy_(_read_local_tensor(module, local_name, checkpoint_slice))
+
+
 def load_hf_safetensors(
     model: LlamaForCausalLM,
     model_path: str | Path,
 ) -> None:
-    """Load weights from a local Hugging Face safetensors checkpoint.
+    """Load a local Hugging Face safetensors checkpoint into ``model``.
 
-    Hugging Face nests the decoder under ``model``; our compact implementation
-    places ``embed_tokens``, ``layers``, and ``norm`` directly on the causal-LM
-    module. The output ``lm_head`` already has the same name. Both a single
-    ``model.safetensors`` file and an indexed, sharded checkpoint are supported.
+    ``model_path`` may contain either a single ``model.safetensors`` file or an
+    indexed, sharded checkpoint. Hugging Face's ``model.`` parameter prefix is
+    translated to this implementation's flatter layout automatically. Tied
+    input and output embeddings are also handled when the checkpoint stores only
+    one copy of their shared weight.
 
-    When input and output embeddings are tied, a checkpoint may contain only
-    ``model.embed_tokens.weight``. The local embedding and LM-head names refer to
-    the same parameter, so the one stored tensor satisfies both names.
+    For tensor-parallel models, the checkpoint must contain the original dense
+    tensors. This function validates their full shapes and reads only the slice
+    owned by the model's rank.
+
+    Example:
+        >>> model = LlamaForCausalLM(config)
+        >>> original_weight = model.embed_tokens.weight.detach().clone()
+        >>> load_hf_safetensors(model, "/models/Llama-3.2-1B")
+        >>> torch.equal(model.embed_tokens.weight, original_weight)
+        False
+
+    Args:
+        model: Model instance whose parameters will be updated in place.
+        model_path: Directory containing the checkpoint and optional index file.
+
+    Raises:
+        ValueError: If ``model_path`` is not a directory, a required tensor is
+            missing, or a checkpoint tensor has an unexpected shape.
     """
 
-    checkpoint_weight_map = _checkpoint_weight_map(Path(model_path))
+    available_tensors = _tensor_file_map(Path(model_path))
+    tensors_by_checkpoint = _group_tensors_by_checkpoint(model, available_tensors)
     model_state = model.state_dict()
     modules = dict(model.named_modules())
-    tied_embeddings = model.lm_head.weight is model.embed_tokens.weight
-    parameters_by_file: dict[Path, list[tuple[str, str]]] = {}
-
-    for name in model_state:
-        if tied_embeddings and name == "lm_head.weight":
-            continue
-        hf_name = name if name == "lm_head.weight" else f"model.{name}"
-        if tied_embeddings and name == "embed_tokens.weight":
-            hf_name = hf_name if hf_name in checkpoint_weight_map else "lm_head.weight"
-        try:
-            checkpoint_file = checkpoint_weight_map[hf_name]
-        except KeyError as error:
-            raise ValueError(f"missing checkpoint tensor: {hf_name}") from error
-        parameters_by_file.setdefault(checkpoint_file, []).append((name, hf_name))
 
     with torch.no_grad():
-        for checkpoint_file, parameters in parameters_by_file.items():
+        for checkpoint_file, parameters in tensors_by_checkpoint.items():
             with safe_open(checkpoint_file, framework="pt", device="cpu") as checkpoint:
-                for name, hf_name in parameters:
-                    module, local_name = _parameter_module(modules, name)
-                    checkpoint_slice = checkpoint.get_slice(hf_name)
-                    checkpoint_shape = torch.Size(checkpoint_slice.get_shape())
-                    full_shape = _full_parameter_shape(
-                        module,
-                        local_name,
-                        model_state[name],
-                    )
-                    if checkpoint_shape != full_shape:
-                        raise ValueError(
-                            "checkpoint tensor shape mismatch: "
-                            f"{name}: checkpoint {tuple(checkpoint_shape)}, "
-                            f"model {tuple(full_shape)}"
-                        )
-
-                    model_state[name].copy_(
-                        _materialize_parameter(
-                            module,
-                            local_name,
-                            checkpoint_slice,
-                        )
-                    )
+                for parameter in parameters:
+                    _load_parameter(parameter, model_state, modules, checkpoint)

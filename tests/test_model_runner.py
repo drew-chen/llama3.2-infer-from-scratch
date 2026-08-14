@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 
 import pytest
 import torch
@@ -49,19 +50,28 @@ def make_request(
     )
 
 
-def test_model_runner_init__rejects_empty_physical_block_pool(make_config) -> None:
+def test_model_runner_init__rejects_empty_physical_block_pool(
+    make_config,
+    tmp_path: Path,
+) -> None:
     with pytest.raises(ValueError, match="must be positive"):
         ModelRunner(
             make_config(num_key_value_heads=4),
             num_kv_blocks=0,
+            model_path=tmp_path,
             device="cpu",
         )
 
 
-def test_run__prepares_mixed_prefill_and_decode_batch(make_config) -> None:
+def test_run__prepares_mixed_prefill_and_decode_batch(
+    make_config,
+    make_model_checkpoint,
+) -> None:
+    config = make_config(kv_block_size_tokens=4)
     runner = ModelRunner(
-        make_config(kv_block_size_tokens=4),
+        config,
         num_kv_blocks=3,
+        model_path=make_model_checkpoint(config),
         device="cpu",
     )
     recording_model = RecordingModel()
@@ -104,8 +114,17 @@ def test_run__prepares_mixed_prefill_and_decode_batch(make_config) -> None:
     assert torch.equal(token_ids, torch.tensor([1, 0]))
 
 
-def test_run__rejects_slot_mapping_with_wrong_length(make_config) -> None:
-    runner = ModelRunner(make_config(), num_kv_blocks=1, device="cpu")
+def test_run__rejects_slot_mapping_with_wrong_length(
+    make_config,
+    make_model_checkpoint,
+) -> None:
+    config = make_config()
+    runner = ModelRunner(
+        config,
+        num_kv_blocks=1,
+        model_path=make_model_checkpoint(config),
+        device="cpu",
+    )
 
     with pytest.raises(ValueError, match="one slot per scheduled token"):
         runner.run(
@@ -117,10 +136,14 @@ def test_run__rejects_slot_mapping_with_wrong_length(make_config) -> None:
         )
 
 
-def test_run__executes_real_model_prefill(make_config, initialize_model) -> None:
+def test_run__executes_real_model_prefill(make_config, make_model_checkpoint) -> None:
     config = make_config(kv_block_size_tokens=4)
-    runner = ModelRunner(config, num_kv_blocks=1, device="cpu")
-    initialize_model(runner._model)
+    runner = ModelRunner(
+        config,
+        num_kv_blocks=1,
+        model_path=make_model_checkpoint(config),
+        device="cpu",
+    )
 
     token_ids = runner.run(
         ScheduledWork(
@@ -134,10 +157,15 @@ def test_run__executes_real_model_prefill(make_config, initialize_model) -> None
     assert 0 <= token_ids.item() < config.model_config.vocab_size
 
 
-def test_model_runner_init__uses_rank_local_kv_heads(make_config) -> None:
+def test_model_runner_init__uses_rank_local_kv_heads(
+    make_config,
+    make_model_checkpoint,
+) -> None:
+    config = make_config(tensor_parallel_size=2)
     runner = ModelRunner(
-        make_config(tensor_parallel_size=2),
+        config,
         num_kv_blocks=1,
+        model_path=make_model_checkpoint(config),
         device="cpu",
         tensor_parallel_rank=1,
     )

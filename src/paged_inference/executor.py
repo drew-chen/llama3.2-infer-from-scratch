@@ -55,8 +55,8 @@ def _worker_main(
         runner = ModelRunner(
             config,
             num_kv_blocks,
-            device,
             model_path=model_path,
+            device=device,
             attention_backend=attention_backend,
             tensor_parallel_rank=rank,
         )
@@ -105,8 +105,8 @@ class LocalExecutor:
         self._runner: ModelRunner | None = ModelRunner(
             config,
             num_kv_blocks,
-            device,
             model_path=model_path,
+            device=device,
             attention_backend=attention_backend,
         )
 

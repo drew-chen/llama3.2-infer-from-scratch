@@ -1,14 +1,18 @@
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 import torch
+from safetensors.torch import save_file
 from torch import nn
 from transformers import LlamaConfig
 
 from paged_inference.config import EngineConfig
+from paged_inference.model.llama import LlamaForCausalLM
 
 type ConfigFactory = Callable[..., EngineConfig]
 type ModelInitializer = Callable[[nn.Module], None]
+type ModelCheckpointFactory = Callable[[EngineConfig], Path]
 
 
 @pytest.fixture
@@ -57,5 +61,28 @@ def make_config() -> ConfigFactory:
             model_config=LlamaConfig(**(model_defaults | overrides)),
             **engine_values,
         )
+
+    return factory
+
+
+@pytest.fixture
+def make_model_checkpoint(
+    initialize_model: ModelInitializer,
+    tmp_path: Path,
+) -> ModelCheckpointFactory:
+    """Write an initialized Hugging Face-style checkpoint for a test model."""
+
+    def factory(config: EngineConfig) -> Path:
+        model = LlamaForCausalLM(config.model_config)
+        initialize_model(model)
+        tied_embeddings = model.lm_head.weight is model.embed_tokens.weight
+        checkpoint = {}
+        for name, tensor in model.state_dict().items():
+            if tied_embeddings and name == "lm_head.weight":
+                continue
+            hf_name = name if name == "lm_head.weight" else f"model.{name}"
+            checkpoint[hf_name] = tensor.detach().clone()
+        save_file(checkpoint, tmp_path / "model.safetensors")
+        return tmp_path
 
     return factory
