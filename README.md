@@ -14,7 +14,9 @@ The diagram's editable source is [assets/design.excalidraw](assets/design.excali
 - Llama 3.2 1B and 3B models with grouped-query attention, RoPE, RMSNorm, and a
   gated MLP.
 - Hugging Face configuration, tokenizer, and local safetensors loading.
-- Continuous batching with a paged KV cache, block tables, and slot mappings.
+- An internal, unit-tested continuous-batching scheduler that rebuilds batch
+  membership at every engine step, backed by a paged KV cache, block tables, and
+  slot mappings.
 - Recompute preemption when the cache cannot grow a running request.
 - PyTorch SDPA for prefill and recomputation.
 - PyTorch reference and Triton kernels for paged decode attention.
@@ -30,7 +32,8 @@ local checkpoint directory to `LLM`:
 from paged_inference import LLM
 
 with LLM("models/Llama-3.2-3B-Instruct", kv_cache_memory_bytes=64 * 1024**2) as llm:
-    print(llm.generate(["The capital of France is"], max_new_tokens=8)[0].text)
+    outputs = llm.generate(["The capital of France is"], max_new_tokens=8)
+    print(outputs[0].text)
 ```
 
 The 1B checkpoint is also supported.
@@ -51,7 +54,12 @@ The 1B checkpoint is also supported.
    and repeat.
 
 A mixed step can contain both prefill and decode requests. Each request is routed
-independently to the appropriate attention path.
+independently to the appropriate attention path. Internally, the scheduler can
+admit waiting requests while other requests continue decoding, so batch
+membership can change between steps; unit tests cover admitting a new request
+while another request is decoding. The public API remains offline: it submits
+the complete input batch before execution starts and does not accept requests
+that arrive later.
 
 ## Limitations
 
@@ -73,21 +81,27 @@ This is an educational implementation, not a replacement for vLLM:
 
 ## Benchmarks
 
-Both benchmark scripts now default to `models/Llama-3.2-3B-Instruct`:
+Both offline benchmark scripts default to `models/Llama-3.2-3B-Instruct`:
 
 ```bash
 uv run python benchmarks/benchmark_engine.py
 uv run --no-project --with vllm==0.27.1 python benchmarks/benchmark_vllm.py
 ```
 
-Use `--model-path` to benchmark another local checkpoint. The benchmarks below
-used Llama 3.2 3B in BF16 on an NVIDIA RTX 4080. The Triton kernel uses FP32 for
-attention scores and output accumulation. Model loading was excluded. Kernel
-results ran for at least 0.2 seconds. Each end-to-end path called the public
-`LLM.generate()` API, was warmed three times, and was then measured over ten
-runs. Treat the results as educational comparisons rather than production
-claims. Autotuning completes during warmup, so the tables report steady-state
-performance and exclude first-use tuning latency.
+Use `--model-path` to benchmark another local checkpoint. These are offline
+benchmarks: each end-to-end run submits a fixed batch up front and waits for the
+whole batch to finish. They exercise the internal scheduler but do not simulate
+requests arriving continuously over time. Continuous batching is supported and
+tested internally; it is simply outside the scope of these performance
+benchmarks.
+
+The benchmarks below used Llama 3.2 3B in BF16 on an NVIDIA RTX 4080. The Triton
+kernel uses FP32 for attention scores and output accumulation. Model loading was
+excluded. Kernel results ran for at least 0.2 seconds. Each end-to-end path called
+the public `LLM.generate()` API, was warmed three times, and was then measured
+over ten runs. Treat the results as educational comparisons rather than
+production claims. Autotuning completes during warmup, so the tables report
+steady-state performance and exclude first-use tuning latency.
 
 ### Tuning notes
 
@@ -116,7 +130,7 @@ performance and exclude first-use tuning latency.
 
 Both kernels use the same SDPA prefill path. Only paged decode differs.
 
-### End-to-end `LLM.generate()`
+### Offline end-to-end `LLM.generate()`
 
 The two short workloads use the same 37-token text prompt and generate 8 tokens
 per request. The longer workload uses a 145-token text prompt and generates 32
@@ -139,10 +153,10 @@ The constrained-cache workload performs one preemption and recomputes 65 tokens.
 ### External vLLM baseline
 
 The current engine was also compared with vLLM 0.27.1 in eager mode, without
-CUDA graphs or prefix caching. Both benchmarks time their public `generate()`
-methods with the same text prompts and include tokenization and detokenization.
-They use the same BF16 KV-cache byte budget; model construction and loading are
-excluded.
+CUDA graphs or prefix caching. This is also an offline comparison: both
+benchmarks time their public `generate()` methods with the same fixed batches
+and include tokenization and detokenization. They use the same BF16 KV-cache byte
+budget; model construction and loading are excluded.
 
 | Runtime | Batch of 1 | Batch of 4 | Batch of 4, longer |
 |---|---:|---:|---:|
