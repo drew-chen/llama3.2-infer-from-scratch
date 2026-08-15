@@ -1,10 +1,32 @@
-"""Spawn one model worker per local GPU for tensor-parallel execution."""
+"""Execute scheduled model work locally or with tensor parallelism.
+
+``LocalExecutor`` owns one ``ModelRunner`` and executes each ``ScheduledWork``
+batch directly in the caller. ``MultiProcExecutor`` keeps scheduling in the
+parent and uses a synchronous command-and-response loop:
+
+1. Spawn one persistent worker per tensor-parallel rank and assign it a local
+   GPU. Each worker initializes the NCCL process group, its model shard, and a
+   rank-local paged KV cache before reporting that it is ready.
+2. Send the same scheduled batch to every worker over a dedicated duplex pipe.
+   Workers execute their shards independently and use NCCL collectives where
+   tensor-parallel layers must combine intermediate results.
+3. Wait for every rank to finish. Rank zero returns sampled token IDs, while the
+   remaining ranks acknowledge completion. This response barrier keeps workers
+   on the same iteration before the parent advances the scheduler.
+
+If a worker raises an exception while its pipe is still usable, it sends the
+traceback to the parent. A closed or broken pipe prevents error reporting. Any
+worker error or response timeout closes the executor. Normal shutdown first
+asks live workers to exit cleanly, then terminates any that do not stop before
+the shared shutdown deadline.
+"""
 
 import multiprocessing as mp
 import socket
 import time
 import traceback
 from contextlib import suppress
+from enum import StrEnum
 from multiprocessing import connection as mp_connection
 from pathlib import Path
 from typing import Self
@@ -19,6 +41,18 @@ from paged_inference.model.runner import ModelRunner
 
 _SHUTDOWN_TIMEOUT_SECONDS = 5.0
 _RESPONSE_TIMEOUT_SECONDS = 300.0
+
+
+class _WorkerCommand(StrEnum):
+    RUN = "run"
+    SHUTDOWN = "shutdown"
+
+
+class _WorkerResponse(StrEnum):
+    READY = "ready"
+    RESULT = "result"
+    DONE = "done"
+    ERROR = "error"
 
 
 def _find_available_port() -> int:
@@ -60,26 +94,28 @@ def _worker_main(
             attention_backend=attention_backend,
             tensor_parallel_rank=rank,
         )
-        connection.send(("ready", rank, None))
+        connection.send((_WorkerResponse.READY, None))
 
         while True:
             command, payload = connection.recv()
-            if command == "shutdown":
+            try:
+                command = _WorkerCommand(command)
+            except (TypeError, ValueError) as error:
+                raise RuntimeError(f"unknown worker command: {command!r}") from error
+            if command is _WorkerCommand.SHUTDOWN:
                 break
-            if command != "run":
-                raise RuntimeError(f"unknown worker command: {command!r}")
 
             token_ids = runner.run(payload)
             if rank == 0:
-                connection.send(("result", rank, token_ids.cpu().tolist()))
+                connection.send((_WorkerResponse.RESULT, token_ids.cpu().tolist()))
             else:
-                connection.send(("done", rank, None))
+                connection.send((_WorkerResponse.DONE, None))
     except EOFError:
         # The driver disappeared; proceed directly to distributed cleanup.
         pass
     except Exception:  # noqa: BLE001 -- report arbitrary worker failures to the driver.
         try:
-            connection.send(("error", rank, traceback.format_exc()))
+            connection.send((_WorkerResponse.ERROR, traceback.format_exc()))
         except BrokenPipeError, EOFError, OSError:
             pass
     finally:
@@ -87,6 +123,30 @@ def _worker_main(
             with suppress(Exception):
                 dist.destroy_process_group()
         connection.close()
+
+
+def _receive_worker_response(
+    connection: mp_connection.Connection, rank: int
+) -> tuple[_WorkerResponse, object]:
+    """Receive and validate one response from a known worker rank."""
+
+    try:
+        response = connection.recv()
+    except EOFError as error:
+        raise RuntimeError(
+            f"tensor-parallel worker {rank} exited without a response"
+        ) from error
+    if not isinstance(response, tuple) or len(response) != 2:
+        raise RuntimeError(f"invalid worker response: {response!r}")
+
+    raw_kind, payload = response
+    try:
+        kind = _WorkerResponse(raw_kind)
+    except (TypeError, ValueError) as error:
+        raise RuntimeError(f"invalid worker response: {response!r}") from error
+    if kind is _WorkerResponse.ERROR:
+        raise RuntimeError(f"tensor-parallel worker {rank} failed:\n{payload}")
+    return kind, payload
 
 
 class LocalExecutor:
@@ -163,31 +223,38 @@ class MultiProcExecutor:
             )
 
         self._closed = False
-        context = mp.get_context("spawn")
+        spawn_context = mp.get_context("spawn")
         init_method = f"tcp://127.0.0.1:{_find_available_port()}"
 
         try:
+            # Each dedicated pipe identifies its worker rank, so messages do not
+            # need to carry a redundant rank field.
             for rank in range(config.tensor_parallel_size):
-                parent_connection, child_connection = context.Pipe()
-                process = context.Process(
+                parent_connection, child_connection = spawn_context.Pipe()
+                worker_args = (
+                    child_connection,
+                    config,
+                    num_kv_blocks,
+                    model_path,
+                    first_device_index,
+                    rank,
+                    init_method,
+                    attention_backend,
+                )
+                # Describes the worker
+                process = spawn_context.Process(
                     target=_worker_main,
-                    args=(
-                        child_connection,
-                        config,
-                        num_kv_blocks,
-                        model_path,
-                        first_device_index,
-                        rank,
-                        init_method,
-                        attention_backend,
-                    ),
+                    args=worker_args,
                     name=f"paged-inference-worker-{rank}",
                 )
+                # Spawn subprocess and begin executing _worker_main.
                 process.start()
                 child_connection.close()
                 self._connections.append(parent_connection)
                 self._processes.append(process)
-            self._receive_responses(expected={"ready"})
+            self._wait_for_responses(
+                expected_kinds=[_WorkerResponse.READY] * len(self._connections)
+            )
         except Exception:
             self.shutdown()
             raise
@@ -199,16 +266,19 @@ class MultiProcExecutor:
             raise RuntimeError("MultiProcExecutor has been shut down")
         try:
             for connection in self._connections:
-                connection.send(("run", scheduled_work))
-            responses = self._receive_responses(expected={"result", "done"})
+                connection.send((_WorkerCommand.RUN, scheduled_work))
+
+            expected_kinds = [_WorkerResponse.DONE] * len(self._connections)
+            expected_kinds[0] = _WorkerResponse.RESULT
+            worker_payloads = self._wait_for_responses(expected_kinds=expected_kinds)
         except Exception:
             self.shutdown()
             raise
 
-        rank_zero_payload = responses[0][2]
-        if responses[0][0] != "result" or not isinstance(rank_zero_payload, list):
+        rank_zero_payload = worker_payloads[0]
+        if not isinstance(rank_zero_payload, list):
             self.shutdown()
-            raise RuntimeError("rank zero did not return sampled token IDs")
+            raise TypeError("rank zero did not return sampled token IDs")
         return torch.tensor(rank_zero_payload, dtype=torch.long)
 
     def shutdown(self) -> None:
@@ -218,16 +288,21 @@ class MultiProcExecutor:
             return
         self._closed = True
 
+        # Ask healthy workers to release NCCL and model resources themselves.
         for connection, process in zip(self._connections, self._processes):
             if process.is_alive():
                 try:
-                    connection.send(("shutdown", None))
+                    connection.send((_WorkerCommand.SHUTDOWN, None))
                 except BrokenPipeError, EOFError, OSError:
                     pass
 
+        # Give the whole worker group one shared grace period, rather than one
+        # full timeout per process.
         deadline = time.monotonic() + _SHUTDOWN_TIMEOUT_SECONDS
         for process in self._processes:
             process.join(timeout=max(0.0, deadline - time.monotonic()))
+
+        # A worker may be stuck in model execution or a collective.
         for process in self._processes:
             if process.is_alive():
                 process.terminate()
@@ -245,22 +320,22 @@ class MultiProcExecutor:
     def __exit__(self, *_args: object) -> None:
         self.shutdown()
 
-    def __del__(self) -> None:
-        self.shutdown()
+    def _wait_for_responses(
+        self, *, expected_kinds: list[_WorkerResponse]
+    ) -> list[object]:
+        """Wait at the response barrier and return payloads in rank order."""
 
-    def _receive_responses(
-        self, *, expected: set[str]
-    ) -> dict[int, tuple[str, int, object]]:
-        """Collect one response from each worker or raise its reported error."""
-
-        pending = set(self._connections)
-        connection_ranks = {
+        if len(expected_kinds) != len(self._connections):
+            raise ValueError("expected one response kind per worker")
+        pending_ranks = {
             connection: rank for rank, connection in enumerate(self._connections)
         }
-        responses: dict[int, tuple[str, int, object]] = {}
-        while pending:
+        payload_by_rank: list[object] = [None] * len(self._connections)
+        deadline = time.monotonic() + _RESPONSE_TIMEOUT_SECONDS
+        while pending_ranks:
+            remaining_time = max(0.0, deadline - time.monotonic())
             ready_connections = mp_connection.wait(
-                pending, timeout=_RESPONSE_TIMEOUT_SECONDS
+                pending_ranks, timeout=remaining_time
             )
             if not ready_connections:
                 dead_ranks = [
@@ -277,28 +352,11 @@ class MultiProcExecutor:
                     "timed out waiting for tensor-parallel worker responses"
                 )
             for ready_connection in ready_connections:
-                pending.remove(ready_connection)
-                expected_rank = connection_ranks[ready_connection]
-                try:
-                    response = ready_connection.recv()
-                except EOFError as error:
-                    raise RuntimeError(
-                        f"tensor-parallel worker {expected_rank} exited without a response"
-                    ) from error
-                if not isinstance(response, tuple) or len(response) != 3:
-                    raise RuntimeError(f"invalid worker response: {response!r}")
-                kind, rank, payload = response
-                if rank != expected_rank:
-                    raise RuntimeError(
-                        f"worker connection {expected_rank} reported rank {rank}"
-                    )
-                if kind == "error":
-                    raise RuntimeError(
-                        f"tensor-parallel worker {rank} failed:\n{payload}"
-                    )
-                if kind not in expected:
+                rank = pending_ranks.pop(ready_connection)
+                kind, payload = _receive_worker_response(ready_connection, rank)
+                if kind != expected_kinds[rank]:
                     raise RuntimeError(
                         f"unexpected response from worker {rank}: {kind!r}"
                     )
-                responses[rank] = response
-        return responses
+                payload_by_rank[rank] = payload
+        return payload_by_rank
