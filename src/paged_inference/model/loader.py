@@ -60,6 +60,10 @@ def _hf_tensor_name(
 ) -> str:
     """Translate a local state-dict name to its Hugging Face name."""
 
+    if model_name == "lm_head.weight" and tied_embeddings:
+        if "model.embed_tokens.weight" in available_tensors:
+            return "model.embed_tokens.weight"
+        return model_name
     if model_name == "lm_head.weight":
         return model_name
 
@@ -80,11 +84,18 @@ def _group_tensors_by_checkpoint(
 ) -> dict[Path, list[_TensorLoad]]:
     """Group the model's parameters by the checkpoint file that contains them."""
 
-    tied_embeddings = model.lm_head.weight is model.embed_tokens.weight
+    # Use the configured architecture rather than parameter identity. At TP>1,
+    # tied embeddings still share checkpoint values, but the full input embedding
+    # cannot alias a differently shaped, vocabulary-sharded LM-head parameter.
+    tied_embeddings = model.tie_word_embeddings
     tensors_by_checkpoint: dict[Path, list[_TensorLoad]] = {}
 
     for model_name in model.state_dict():
-        if tied_embeddings and model_name == "lm_head.weight":
+        if (
+            tied_embeddings
+            and model.lm_head.weight is model.embed_tokens.weight
+            and model_name == "lm_head.weight"
+        ):
             # Loading embed_tokens.weight also updates this shared parameter.
             continue
 

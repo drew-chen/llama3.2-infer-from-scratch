@@ -1,24 +1,18 @@
 """Execute scheduled model work locally or with tensor parallelism.
 
-``LocalExecutor`` owns one ``ModelRunner`` and executes each ``ScheduledWork``
-batch directly in the caller. ``MultiProcExecutor`` keeps scheduling in the
-parent and uses a synchronous command-and-response loop:
+``LocalExecutor`` runs one ``ModelRunner`` in the caller. ``MultiProcExecutor``
+keeps scheduling in the parent and uses a synchronous worker loop:
 
-1. Spawn one persistent worker per tensor-parallel rank and assign it a local
-   GPU. Each worker initializes the NCCL process group, its model shard, and a
-   rank-local paged KV cache before reporting that it is ready.
-2. Send the same scheduled batch to every worker over a dedicated duplex pipe.
-   Workers execute their shards independently and use NCCL collectives where
-   tensor-parallel layers must combine intermediate results.
-3. Wait for every rank to finish. Rank zero returns sampled token IDs, while the
-   remaining ranks acknowledge completion. This response barrier keeps workers
-   on the same iteration before the parent advances the scheduler.
+1. Spawn one persistent NCCL worker per tensor-parallel rank, with a model shard
+   and rank-local KV cache on its assigned GPU.
+2. Send each scheduled batch over one duplex pipe per worker. The ranks execute
+   their shards, combine intermediate results with NCCL, and gather their local
+   greedy candidates to rank zero for selection.
+3. Wait for every worker. Rank zero returns the selected IDs while the other
+   ranks acknowledge completion, keeping all workers on the same iteration.
 
-If a worker raises an exception while its pipe is still usable, it sends the
-traceback to the parent. A closed or broken pipe prevents error reporting. Any
-worker error or response timeout closes the executor. Normal shutdown first
-asks live workers to exit cleanly, then terminates any that do not stop before
-the shared shutdown deadline.
+Worker errors are reported to the parent when possible and close the executor.
+Shutdown asks workers to exit cleanly before terminating unresponsive processes.
 """
 
 import multiprocessing as mp
@@ -192,11 +186,10 @@ class LocalExecutor:
 
 
 class MultiProcExecutor:
-    """Drive one spawned NCCL model worker per tensor-parallel rank.
+    """Run scheduled batches on one NCCL worker per tensor-parallel rank.
 
-    Scheduling remains in the parent. Each call broadcasts the same
-    ``ScheduledWork`` through simple pipes; rank zero returns sampled token IDs
-    while the other ranks acknowledge collective completion.
+    The parent sends each batch to every worker, waits for all ranks to finish,
+    and returns the token IDs selected by rank zero.
     """
 
     def __init__(
@@ -260,7 +253,7 @@ class MultiProcExecutor:
             raise
 
     def run(self, scheduled_work: ScheduledWork) -> torch.Tensor:
-        """Broadcast one scheduled batch and return rank zero's token IDs."""
+        """Broadcast one batch and return its globally selected token IDs."""
 
         if self._closed:
             raise RuntimeError("MultiProcExecutor has been shut down")

@@ -8,6 +8,7 @@ from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMe
 from paged_inference.model.layers import LlamaDecoderLayer, LlamaRotaryEmbedding
 from paged_inference.model.layers.parallel import (
     DEFAULT_PARALLEL_CTX,
+    ColumnParallelLinear,
     TensorParallelContext,
 )
 
@@ -35,6 +36,9 @@ class LlamaForCausalLM(nn.Module):
                 "num_attention_heads must be divisible by num_key_value_heads"
             )
         self.parallel_ctx = parallel_ctx
+        # True reuses the input embedding values for output logits
+        # False loads an independently learned LM-head matrix from the checkpoint.
+        self.tie_word_embeddings = config.tie_word_embeddings
 
         self.embed_tokens = nn.Embedding(
             config.vocab_size,
@@ -50,13 +54,16 @@ class LlamaForCausalLM(nn.Module):
             for _ in range(config.num_hidden_layers)
         )
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.lm_head = nn.Linear(
+        self.lm_head = ColumnParallelLinear(
             config.hidden_size,
             config.vocab_size,
             bias=False,
+            parallel_ctx=parallel_ctx,
         )
 
-        if config.tie_word_embeddings:
+        # TP=1 can share tied weights by identity; with TP>1, the embedding stays
+        # replicated while the loader copies matching rows into each LM-head shard.
+        if config.tie_word_embeddings and parallel_ctx.size == 1:
             self.lm_head.weight = self.embed_tokens.weight
 
     def forward(
@@ -73,7 +80,7 @@ class LlamaForCausalLM(nn.Module):
             positions: ``[num_tokens]``
             kv_cache: ``[num_layers, num_blocks, K/V, num_kv_heads,
                 block_size, head_dim]``
-            output: ``[num_requests, vocab_size]``
+            output: ``[num_requests, local_vocab_size]``
         """
 
         if input_ids.ndim != 1:

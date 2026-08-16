@@ -66,8 +66,10 @@ For larger groups, the parent process keeps ownership of scheduling and spawns
 one worker per local GPU. It sends the same scheduled batch to every worker over
 multiprocessing pipes. Each worker holds its model shard and a rank-local paged
 KV cache. Column-parallel layers produce local output shards, while row-parallel
-layers use NCCL all-reductions to combine partial results. Rank zero performs
-greedy token selection and returns the token IDs to the parent.
+layers use NCCL all-reductions to combine partial results. The LM head is
+partitioned by vocabulary; ranks send their local maximum logits and indices to
+rank zero, which selects the global greedy result and returns those token IDs to
+the parent.
 
 ## Benchmarks
 
@@ -102,6 +104,13 @@ reduction in per-GPU matrix work:
 | This engine, TP=2 | 245.25 ms | 271.70 ms | 1,060.05 ms |
 | vLLM 0.27.1, TP=1 | 217.76 ms | 255.52 ms | 954.43 ms |
 | vLLM 0.27.1, TP=2 | **188.98 ms** | **238.25 ms** | **842.40 ms** |
+
+After the LM head was partitioned by vocabulary, a follow-up engine-only Modal
+run produced TP=2 latencies of 238.16 ms, 256.45 ms, and 1,016.75 ms. Those are
+0.43%, 0.46%, and 0.22% slower than TP=1 in the same balanced run, but 2.89%,
+5.61%, and 4.08% faster than the respective replicated-LM-head TP=2 measurements
+above. Greedy outputs remained identical. The vLLM rows were not rerun, so the
+original matched comparison is retained in the table.
 
 Local results used three warmups and the median of ten runs. Modal results used
 a globally balanced forward/reverse order with six samples per configuration.

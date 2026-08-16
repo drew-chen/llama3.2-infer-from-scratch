@@ -121,6 +121,7 @@ def test_engine_config__requires_floating_point_cache_dtype(make_config) -> None
         ),
         ({"num_key_value_heads": 7}, "num_key_value_heads"),
         ({"intermediate_size": 8190}, "intermediate_size"),
+        ({"vocab_size": 127}, "vocab_size"),
     ],
 )
 def test_from_hugging_face__rejects_indivisible_tensor_parallel_dimensions(

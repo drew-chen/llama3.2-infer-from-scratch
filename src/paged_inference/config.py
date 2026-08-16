@@ -48,6 +48,7 @@ class EngineConfig:
             "num_attention_heads": self.model_config.num_attention_heads,
             "num_key_value_heads": self.model_config.num_key_value_heads,
             "intermediate_size": self.model_config.intermediate_size,
+            "vocab_size": self.model_config.vocab_size,
         }
         for name, size in partitioned_dimensions.items():
             if size % self.tensor_parallel_size != 0:

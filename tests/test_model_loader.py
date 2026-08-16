@@ -93,13 +93,19 @@ def test_load_hf_safetensors__rejects_checkpoint_shape_mismatch(
 
 
 @pytest.mark.parametrize("rank", [0, 1])
+@pytest.mark.parametrize("tie_word_embeddings", [False, True])
 def test_load_hf_safetensors__loads_rank_local_projection_shards(
     make_config,
     initialize_model,
     tmp_path: Path,
     rank: int,
+    tie_word_embeddings: bool,
 ) -> None:
-    model_config = make_config(attention_bias=True, mlp_bias=True).model_config
+    model_config = make_config(
+        attention_bias=True,
+        mlp_bias=True,
+        tie_word_embeddings=tie_word_embeddings,
+    ).model_config
     source = LlamaForCausalLM(model_config)
     initialize_model(source)
     state = _hf_state(source)
@@ -136,6 +142,11 @@ def test_load_hf_safetensors__loads_rank_local_projection_shards(
         down_proj.weight,
         source.layers[0].mlp.down_proj.weight.chunk(2, dim=1)[rank],
     )
+    torch.testing.assert_close(
+        loaded.lm_head.weight,
+        source.lm_head.weight.chunk(2, dim=0)[rank],
+    )
+    torch.testing.assert_close(loaded.embed_tokens.weight, source.embed_tokens.weight)
 
 
 def test_load_hf_safetensors__validates_full_shape_before_slicing(

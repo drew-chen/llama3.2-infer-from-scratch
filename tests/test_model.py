@@ -5,7 +5,11 @@ from transformers.models.llama.modeling_llama import (
 )
 
 from paged_inference.kernel.paged_attention import AttentionMetadata
-from paged_inference.model.layers import GreedySampler, LlamaRotaryEmbedding
+from paged_inference.model.layers import (
+    GreedySampler,
+    LlamaRotaryEmbedding,
+    TensorParallelContext,
+)
 from paged_inference.model.llama import LlamaForCausalLM
 
 
@@ -64,6 +68,59 @@ def test_greedy_sampler_forward__selects_highest_logit() -> None:
     token_ids = GreedySampler()(logits)
 
     assert torch.equal(token_ids, torch.tensor([1, 0]))
+
+
+def test_greedy_sampler_forward__selects_across_vocabulary_shards(
+    monkeypatch,
+) -> None:
+    sampler = GreedySampler(TensorParallelContext(size=2, rank=0))
+    local_logits = torch.tensor([[0.2, 0.9], [1.2, 0.5], [5.0, 4.0]])
+
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+
+    gathers = []
+
+    def gather_candidates(values, gather_list, dst) -> None:
+        gathers.append((values.dtype, dst))
+        assert gather_list is not None
+        gather_list[0].copy_(values)
+        if values.dtype.is_floating_point:
+            gather_list[1].copy_(torch.tensor([1.2, 5.0, 5.0]))
+        else:
+            gather_list[1].copy_(torch.tensor([0, 0, 1]))
+
+    monkeypatch.setattr(torch.distributed, "gather", gather_candidates)
+
+    # The final request ties across ranks and resolves to rank zero's lower ID.
+    assert torch.equal(sampler(local_logits), torch.tensor([2, 2, 0]))
+    assert gathers == [
+        (torch.float32, 0),
+        (torch.int64, 0),
+    ]
+
+
+def test_greedy_sampler_forward__nonzero_rank_returns_empty_tensor(
+    monkeypatch,
+) -> None:
+    sampler = GreedySampler(TensorParallelContext(size=2, rank=1))
+    local_logits = torch.tensor([[0.2, 0.9], [5.0, 4.0]])
+
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+
+    gathers = []
+
+    def gather_candidates(values, gather_list, dst) -> None:
+        gathers.append((values.dtype, gather_list, dst))
+
+    monkeypatch.setattr(torch.distributed, "gather", gather_candidates)
+
+    assert sampler(local_logits).numel() == 0
+    assert gathers == [
+        (torch.float32, None, 0),
+        (torch.int64, None, 0),
+    ]
 
 
 def test_llama_forward__writes_paged_cache_and_returns_request_logits(

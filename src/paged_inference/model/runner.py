@@ -45,7 +45,7 @@ class ModelRunner:
             device=self._device,
             dtype=model_config.dtype or torch.get_default_dtype(),
         ).eval()
-        self._sampler = GreedySampler()
+        self._sampler = GreedySampler(model.parallel_ctx)
 
         # Uninitialized storage is safe because attention may read only slots
         # that have been written.
@@ -72,8 +72,10 @@ class ModelRunner:
 
         Tokens from all requests are flattened into ``input_ids``, ``positions``,
         and ``slot_mapping``, each with shape ``[num_scheduled_tokens]``. Block
-        tables are padded to ``[num_requests, max_num_blocks]``. Return one
-        sampled token ID per request with shape ``[num_requests]``.
+        tables are padded to ``[num_requests, max_num_blocks]``. Rank zero returns
+        one global greedy token ID per request with shape ``[num_requests]``.
+        Other tensor-parallel ranks return an empty tensor after contributing
+        their local candidates to rank zero.
         """
 
         requests = scheduled_work.requests
