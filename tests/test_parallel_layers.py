@@ -11,7 +11,7 @@ from paged_inference.model.layers import (
 
 def test_column_parallel_linear_forward__concatenates_to_dense_projection() -> None:
     torch.manual_seed(11)
-    dense = nn.Linear(6, 8)
+    dense = nn.Linear(6, 8, bias=False)
     inputs = torch.randn(3, 6)
     rank_outputs = []
 
@@ -23,17 +23,16 @@ def test_column_parallel_linear_forward__concatenates_to_dense_projection() -> N
         )
         with torch.no_grad():
             layer.weight.copy_(dense.weight.chunk(2, dim=0)[rank])
-            layer.bias.copy_(dense.bias.chunk(2, dim=0)[rank])
         rank_outputs.append(layer(inputs))
 
     torch.testing.assert_close(torch.cat(rank_outputs, dim=-1), dense(inputs))
 
 
-def test_row_parallel_linear_forward__sums_partial_products_and_applies_bias_once(
+def test_row_parallel_linear_forward__sums_partial_products(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     torch.manual_seed(13)
-    dense = nn.Linear(8, 5)
+    dense = nn.Linear(8, 5, bias=False)
     inputs = torch.randn(3, 8)
     input_shards = inputs.chunk(2, dim=-1)
     layers = [
@@ -47,7 +46,6 @@ def test_row_parallel_linear_forward__sums_partial_products_and_applies_bias_onc
     with torch.no_grad():
         for rank, layer in enumerate(layers):
             layer.weight.copy_(dense.weight.chunk(2, dim=1)[rank])
-            layer.bias.copy_(dense.bias)
 
     other_partial = torch.nn.functional.linear(input_shards[1], layers[1].weight)
     monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)

@@ -55,24 +55,17 @@ def _find_owning_module(
 
 def _hf_tensor_name(
     model_name: str,
-    tied_embeddings: bool,
     available_tensors: dict[str, Path],
 ) -> str:
     """Translate a local state-dict name to its Hugging Face name."""
 
-    if model_name == "lm_head.weight" and tied_embeddings:
+    if model_name == "lm_head.weight":
         if "model.embed_tokens.weight" in available_tensors:
             return "model.embed_tokens.weight"
         return model_name
-    if model_name == "lm_head.weight":
-        return model_name
 
     checkpoint_name = f"model.{model_name}"
-    if (
-        tied_embeddings
-        and model_name == "embed_tokens.weight"
-        and checkpoint_name not in available_tensors
-    ):
+    if model_name == "embed_tokens.weight" and checkpoint_name not in available_tensors:
         # Tied checkpoints may store the shared weight under either name.
         return "lm_head.weight"
     return checkpoint_name
@@ -84,16 +77,11 @@ def _group_tensors_by_checkpoint(
 ) -> dict[Path, list[_TensorLoad]]:
     """Group the model's parameters by the checkpoint file that contains them."""
 
-    # Use the configured architecture rather than parameter identity. At TP>1,
-    # tied embeddings still share checkpoint values, but the full input embedding
-    # cannot alias a differently shaped, vocabulary-sharded LM-head parameter.
-    tied_embeddings = model.tie_word_embeddings
     tensors_by_checkpoint: dict[Path, list[_TensorLoad]] = {}
 
     for model_name in model.state_dict():
         if (
-            tied_embeddings
-            and model.lm_head.weight is model.embed_tokens.weight
+            model.lm_head.weight is model.embed_tokens.weight
             and model_name == "lm_head.weight"
         ):
             # Loading embed_tokens.weight also updates this shared parameter.
@@ -101,7 +89,6 @@ def _group_tensors_by_checkpoint(
 
         checkpoint_name = _hf_tensor_name(
             model_name,
-            tied_embeddings,
             available_tensors,
         )
         try:
@@ -123,11 +110,8 @@ def _expected_checkpoint_shape(
 ) -> torch.Size:
     """Return the dense checkpoint shape for a possibly sharded parameter."""
 
-    if isinstance(module, ColumnParallelLinear):
-        if local_name == "weight":
-            return torch.Size((module.out_features, module.in_features))
-        if local_name == "bias":
-            return torch.Size((module.out_features,))
+    if isinstance(module, ColumnParallelLinear) and local_name == "weight":
+        return torch.Size((module.out_features, module.in_features))
     if isinstance(module, RowParallelLinear) and local_name == "weight":
         return torch.Size((module.out_features, module.in_features))
     return local_tensor.shape
@@ -140,7 +124,7 @@ def _read_local_tensor(
 ) -> torch.Tensor:
     """Materialize only the shard expected by a parallel linear layer."""
 
-    if isinstance(module, ColumnParallelLinear) and local_name in {"weight", "bias"}:
+    if isinstance(module, ColumnParallelLinear) and local_name == "weight":
         shard_size = module.local_out_features
         start = module.parallel_ctx.rank * shard_size
         return checkpoint_slice[start : start + shard_size]

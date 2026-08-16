@@ -44,25 +44,21 @@ class LlamaAttention(nn.Module):
         self.q_proj = ColumnParallelLinear(
             config.hidden_size,
             query_size,
-            bias=config.attention_bias,
             parallel_ctx=parallel_ctx,
         )
         self.k_proj = ColumnParallelLinear(
             config.hidden_size,
             key_value_size,
-            bias=config.attention_bias,
             parallel_ctx=parallel_ctx,
         )
         self.v_proj = ColumnParallelLinear(
             config.hidden_size,
             key_value_size,
-            bias=config.attention_bias,
             parallel_ctx=parallel_ctx,
         )
         self.o_proj = RowParallelLinear(
             query_size,
             config.hidden_size,
-            bias=config.attention_bias,
             parallel_ctx=parallel_ctx,
         )
 

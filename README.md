@@ -125,7 +125,7 @@ Reproduce the local and Modal benchmarks with the commands in
 This is an educational engine, not a replacement for vLLM. It currently has:
 
 - Offline synchronous generation only.
-- Llama-family checkpoints and CUDA GPUs only.
+- Bias-free Llama 3.2 1B/3B checkpoints with tied embeddings, and CUDA GPUs only.
 - Single-host tensor parallelism (no multi-node execution).
 - Greedy decoding only.
 - Full-prompt prefill with no chunked prefill or prefix caching.

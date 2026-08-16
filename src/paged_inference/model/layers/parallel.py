@@ -39,16 +39,14 @@ DEFAULT_PARALLEL_CTX = TensorParallelContext()
 class ColumnParallelLinear(nn.Module):
     """Shard a dense linear projection along its output-feature dimension.
 
-    Rank ``r`` computes ``Y_r = X W_r^T + b_r``. Concatenating the rank-local
-    outputs in rank order reconstructs the output of the corresponding dense
-    projection.
+    Rank ``r`` computes ``Y_r = X W_r^T``. Concatenating rank-local outputs in
+    rank order reconstructs the corresponding bias-free dense projection.
     """
 
     def __init__(
         self,
         in_features: int,
         out_features: int,
-        bias: bool = True,
         *,
         parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
@@ -58,30 +56,25 @@ class ColumnParallelLinear(nn.Module):
         self.parallel_ctx = parallel_ctx
         self.local_out_features = parallel_ctx.local_size(out_features, "out_features")
         self.weight = nn.Parameter(torch.empty(self.local_out_features, in_features))
-        if bias:
-            self.bias = nn.Parameter(torch.empty(self.local_out_features))
-        else:
-            self.register_parameter("bias", None)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Return this rank's output-feature shard."""
 
-        return F.linear(inputs, self.weight, self.bias)
+        return F.linear(inputs, self.weight)
 
 
 class RowParallelLinear(nn.Module):
     """Shard a dense linear projection along its input-feature dimension.
 
     Every rank receives its matching input shard and computes a partial result.
-    NCCL sums those partial results, after which the replicated bias is applied
-    exactly once: ``Y = sum_r(X_r W_r^T) + b``.
+    NCCL reconstructs the bias-free dense projection by summing those results:
+    ``Y = sum_r(X_r W_r^T)``.
     """
 
     def __init__(
         self,
         in_features: int,
         out_features: int,
-        bias: bool = True,
         *,
         parallel_ctx: TensorParallelContext = DEFAULT_PARALLEL_CTX,
     ) -> None:
@@ -91,13 +84,9 @@ class RowParallelLinear(nn.Module):
         self.parallel_ctx = parallel_ctx
         self.local_in_features = parallel_ctx.local_size(in_features, "in_features")
         self.weight = nn.Parameter(torch.empty(out_features, self.local_in_features))
-        if bias:
-            self.bias = nn.Parameter(torch.empty(out_features))
-        else:
-            self.register_parameter("bias", None)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        """Sum rank-local partial products and apply replicated bias once."""
+        """Sum rank-local partial products."""
 
         output = F.linear(inputs, self.weight)
         if self.parallel_ctx.size > 1:
@@ -112,6 +101,4 @@ class RowParallelLinear(nn.Module):
                     f"({world_size} != {self.parallel_ctx.size})"
                 )
             dist.all_reduce(output)
-        if self.bias is not None:
-            output = output + self.bias
         return output

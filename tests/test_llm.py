@@ -73,6 +73,7 @@ def write_model_config(directory: Path) -> None:
         "num_key_value_heads": 4,
         "head_dim": 8,
         "rms_norm_eps": 1e-5,
+        "tie_word_embeddings": True,
         "torch_dtype": "bfloat16",
         "eos_token_id": None,
     }

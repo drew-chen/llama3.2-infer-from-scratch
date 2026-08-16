@@ -42,7 +42,7 @@ def test_load_hf_safetensors__loads_single_checkpoint(
 def test_load_hf_safetensors__loads_indexed_sharded_checkpoint(
     make_config, initialize_model, tmp_path: Path
 ) -> None:
-    source = LlamaForCausalLM(make_config(tie_word_embeddings=False).model_config)
+    source = LlamaForCausalLM(make_config().model_config)
     initialize_model(source)
     state = _hf_state(source)
     names = list(state)
@@ -61,7 +61,7 @@ def test_load_hf_safetensors__loads_indexed_sharded_checkpoint(
         encoding="utf-8",
     )
 
-    loaded = LlamaForCausalLM(make_config(tie_word_embeddings=False).model_config)
+    loaded = LlamaForCausalLM(make_config().model_config)
     load_hf_safetensors(loaded, tmp_path)
 
     for name, tensor in source.state_dict().items():
@@ -93,19 +93,13 @@ def test_load_hf_safetensors__rejects_checkpoint_shape_mismatch(
 
 
 @pytest.mark.parametrize("rank", [0, 1])
-@pytest.mark.parametrize("tie_word_embeddings", [False, True])
 def test_load_hf_safetensors__loads_rank_local_projection_shards(
     make_config,
     initialize_model,
     tmp_path: Path,
     rank: int,
-    tie_word_embeddings: bool,
 ) -> None:
-    model_config = make_config(
-        attention_bias=True,
-        mlp_bias=True,
-        tie_word_embeddings=tie_word_embeddings,
-    ).model_config
+    model_config = make_config().model_config
     source = LlamaForCausalLM(model_config)
     initialize_model(source)
     state = _hf_state(source)
@@ -126,14 +120,9 @@ def test_load_hf_safetensors__loads_rank_local_projection_shards(
         source.layers[0].self_attn.q_proj.weight.chunk(2, dim=0)[rank],
     )
     torch.testing.assert_close(
-        q_proj.bias,
-        source.layers[0].self_attn.q_proj.bias.chunk(2, dim=0)[rank],
-    )
-    torch.testing.assert_close(
         o_proj.weight,
         source.layers[0].self_attn.o_proj.weight.chunk(2, dim=1)[rank],
     )
-    torch.testing.assert_close(o_proj.bias, source.layers[0].self_attn.o_proj.bias)
     torch.testing.assert_close(
         gate_proj.weight,
         source.layers[0].mlp.gate_proj.weight.chunk(2, dim=0)[rank],

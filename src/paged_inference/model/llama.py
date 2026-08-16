@@ -35,10 +35,11 @@ class LlamaForCausalLM(nn.Module):
             raise ValueError(
                 "num_attention_heads must be divisible by num_key_value_heads"
             )
+        if not config.tie_word_embeddings:
+            raise ValueError("only tied input and output embeddings are supported")
+        if config.attention_bias or config.mlp_bias:
+            raise ValueError("attention and MLP projections must be bias-free")
         self.parallel_ctx = parallel_ctx
-        # True reuses the input embedding values for output logits
-        # False loads an independently learned LM-head matrix from the checkpoint.
-        self.tie_word_embeddings = config.tie_word_embeddings
 
         self.embed_tokens = nn.Embedding(
             config.vocab_size,
@@ -57,13 +58,12 @@ class LlamaForCausalLM(nn.Module):
         self.lm_head = ColumnParallelLinear(
             config.hidden_size,
             config.vocab_size,
-            bias=False,
             parallel_ctx=parallel_ctx,
         )
 
-        # TP=1 can share tied weights by identity; with TP>1, the embedding stays
-        # replicated while the loader copies matching rows into each LM-head shard.
-        if config.tie_word_embeddings and parallel_ctx.size == 1:
+        # TP=1 shares the tied parameter by identity. At TP>1 the loader copies
+        # matching embedding rows into each vocabulary-sharded LM head.
+        if parallel_ctx.size == 1:
             self.lm_head.weight = self.embed_tokens.weight
 
     def forward(

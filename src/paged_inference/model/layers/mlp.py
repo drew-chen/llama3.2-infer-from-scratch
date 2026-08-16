@@ -28,19 +28,16 @@ class LlamaMLP(nn.Module):
         self.gate_proj = ColumnParallelLinear(
             config.hidden_size,
             config.intermediate_size,
-            bias=config.mlp_bias,
             parallel_ctx=parallel_ctx,
         )
         self.up_proj = ColumnParallelLinear(
             config.hidden_size,
             config.intermediate_size,
-            bias=config.mlp_bias,
             parallel_ctx=parallel_ctx,
         )
         self.down_proj = RowParallelLinear(
             config.intermediate_size,
             config.hidden_size,
-            bias=config.mlp_bias,
             parallel_ctx=parallel_ctx,
         )
         self.act_fn = nn.SiLU()
