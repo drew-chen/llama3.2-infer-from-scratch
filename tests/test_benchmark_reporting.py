@@ -1,6 +1,6 @@
 import pytest
 
-from benchmarks.benchmark_results import (
+from benchmarks.benchmark_reporting import (
     aggregate_passes,
     concise_result,
     outputs_by_scenario,

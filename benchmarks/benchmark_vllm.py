@@ -1,4 +1,4 @@
-"""Run the routing benchmark workloads from ``benchmark_engine.py`` in vLLM.
+"""Run the shared end-to-end benchmark scenarios in vLLM.
 
 Run this script in a separate environment containing vLLM. It reports only the
 whole-batch metrics that can be compared directly with the educational engine.
@@ -9,8 +9,14 @@ import json
 import statistics
 import time
 from pathlib import Path
+from typing import cast
 
-from benchmark_workloads import COMPARABLE_END_TO_END_SCENARIOS, EndToEndScenario
+import torch
+import vllm
+from benchmark_reporting import BenchmarkResult, BenchmarkScenario, TensorParallelSize
+from benchmark_scenarios import COMPARABLE_END_TO_END_SCENARIOS, EndToEndScenario
+from transformers import AutoTokenizer
+from vllm import LLM, SamplingParams
 
 
 def run_once(
@@ -19,8 +25,6 @@ def run_once(
     scenario: EndToEndScenario,
 ) -> tuple[float, float, list[list[int]]]:
     """Return latency, throughput, and greedy outputs for one workload."""
-
-    import torch
 
     prompts = [scenario.prompt] * scenario.concurrency
 
@@ -46,7 +50,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--runs", type=int, default=10)
-    parser.add_argument("--tensor-parallel-size", type=int, default=1)
+    parser.add_argument("--tensor-parallel-size", type=int, choices=(1, 2), default=1)
     parser.add_argument("--kv-cache-memory-mib", type=int, default=512)
     parser.add_argument("--output", type=Path)
     return parser.parse_args()
@@ -58,16 +62,6 @@ def main() -> None:
         raise ValueError("warmups must be non-negative")
     if args.runs <= 0:
         raise ValueError("runs must be positive")
-
-    try:
-        import torch
-        import vllm
-        from transformers import AutoTokenizer
-        from vllm import LLM, SamplingParams
-    except ImportError as error:
-        raise SystemExit(
-            "vLLM is not installed; run this script in a separate vLLM environment."
-        ) from error
 
     kv_cache_bytes = args.kv_cache_memory_mib * 1024**2
     tokenizer = AutoTokenizer.from_pretrained(args.model_path)
@@ -91,7 +85,7 @@ def main() -> None:
     )
     startup_seconds = time.perf_counter() - startup_started
 
-    results = []
+    results: list[BenchmarkScenario] = []
     for scenario in COMPARABLE_END_TO_END_SCENARIOS:
         sampling_params = SamplingParams(
             temperature=0.0,
@@ -122,13 +116,13 @@ def main() -> None:
             }
         )
 
-    result = {
+    result: BenchmarkResult = {
         "engine": "vllm",
         "vllm_version": vllm.__version__,
         "torch_version": torch.__version__,
         "device": torch.cuda.get_device_name(),
         "model_path": str(args.model_path),
-        "tensor_parallel_size": args.tensor_parallel_size,
+        "tensor_parallel_size": cast(TensorParallelSize, args.tensor_parallel_size),
         "kv_cache_memory_mib_per_gpu": args.kv_cache_memory_mib,
         "startup_seconds": startup_seconds,
         "warmups": args.warmups,

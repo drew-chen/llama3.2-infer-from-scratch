@@ -1,19 +1,30 @@
-"""Compare this engine with vLLM on the same Modal GPU container."""
+"""Run two-GPU correctness tests or compare this engine with vLLM on Modal."""
 
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import modal
 
-from benchmarks.benchmark_results import (
+from benchmarks.benchmark_reporting import (
+    BenchmarkEngine,
+    BenchmarkResult,
+    TensorParallelSize,
     aggregate_passes,
     concise_result,
     outputs_by_scenario,
     speedups,
 )
+
+type BenchmarkConfiguration = tuple[TensorParallelSize, BenchmarkEngine]
+type BenchmarkOrder = tuple[BenchmarkConfiguration, ...]
+type PassResults = dict[
+    TensorParallelSize,
+    dict[BenchmarkEngine, list[BenchmarkResult]],
+]
 
 APP_NAME = "distributed-paged-inference-vllm"
 DEFAULT_MODEL_ID = "meta-llama/Llama-3.2-3B-Instruct"
@@ -62,6 +73,24 @@ def _environment() -> dict[str, str]:
 
 @app.function(
     image=image,
+    gpu="L4:2",
+    cpu=2,
+    memory=8192,
+    timeout=20 * 60,
+)
+def run_correctness_tests(full_suite: bool = False) -> None:
+    """Run the two-GPU executor integration test or the complete test suite."""
+
+    test_targets = ["tests"] if full_suite else ["tests/test_executor.py"]
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", *test_targets, "-rs"],
+        cwd=REPOSITORY_PATH,
+        check=True,
+    )
+
+
+@app.function(
+    image=image,
     volumes={MODEL_MOUNT_PATH: model_volume},
     secrets=[hugging_face_secret],
     cpu=4,
@@ -83,9 +112,9 @@ def download_model(model_id: str) -> str:
 
 
 def _benchmark_command(
-    engine: str,
+    engine: BenchmarkEngine,
     model_path: str,
-    tensor_parallel_size: int,
+    tensor_parallel_size: TensorParallelSize,
     warmups: int,
     runs: int,
     output_path: Path,
@@ -138,11 +167,11 @@ def run_comparison(
 ) -> dict[str, object]:
     """Compare both engines and TP sizes in balanced order."""
 
-    orders = (
+    orders: tuple[BenchmarkOrder, ...] = (
         ((1, "paged_inference"), (1, "vllm"), (2, "paged_inference"), (2, "vllm")),
         ((2, "vllm"), (2, "paged_inference"), (1, "vllm"), (1, "paged_inference")),
     )
-    pass_results = {
+    pass_results: PassResults = {
         tensor_parallel_size: {"paged_inference": [], "vllm": []}
         for tensor_parallel_size in (1, 2)
     }
@@ -167,7 +196,10 @@ def run_comparison(
                 stdout=subprocess.DEVNULL,
             )
             pass_results[tensor_parallel_size][engine].append(
-                json.loads(output_path.read_text(encoding="utf-8"))
+                cast(
+                    BenchmarkResult,
+                    json.loads(output_path.read_text(encoding="utf-8")),
+                )
             )
 
     comparisons = {}
@@ -203,10 +235,17 @@ def run_comparison(
 
 @app.local_entrypoint()
 def main(
+    mode: str = "benchmark",
+    full_suite: bool = False,
     model_id: str = DEFAULT_MODEL_ID,
     warmups: int = 1,
     runs_per_pass: int = 3,
 ) -> None:
+    if mode == "correctness":
+        run_correctness_tests.remote(full_suite)
+        return
+    if mode != "benchmark":
+        raise ValueError("mode must be 'correctness' or 'benchmark'")
     if not local_hugging_face_token:
         raise ValueError("HF_TOKEN is required in the local environment")
     model_path = download_model.remote(model_id)

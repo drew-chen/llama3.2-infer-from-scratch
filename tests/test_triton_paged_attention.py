@@ -4,6 +4,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+import paged_inference.kernel.paged_attention as attention_module
 from paged_inference.kernel.paged_attention import (
     AttentionMetadata,
     attention,
@@ -126,8 +127,6 @@ def test_paged_attention__auto_backend_falls_back_to_pytorch_on_cpu() -> None:
 def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import paged_inference.kernel.paged_attention as attention_module
-
     torch.manual_seed(7)
     queries = torch.randn(4, 2, 4)
     keys = torch.randn(4, 1, 4)
@@ -186,8 +185,6 @@ def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
 def test_attention__all_decode_uses_inputs_without_gathering(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import paged_inference.kernel.paged_attention as attention_module
-
     queries = torch.randn(2, 2, 4)
     keys = torch.randn(2, 1, 4)
     values = torch.randn(2, 1, 4)

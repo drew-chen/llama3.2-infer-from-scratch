@@ -1,4 +1,4 @@
-"""Shared end-to-end workloads for this engine and the vLLM baseline."""
+"""Shared end-to-end scenarios for this engine and the vLLM baseline."""
 
 from dataclasses import dataclass
 

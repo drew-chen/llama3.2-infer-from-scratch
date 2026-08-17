@@ -6,13 +6,20 @@ import statistics
 import subprocess
 import time
 from pathlib import Path
+from typing import cast
 
-from benchmark_workloads import COMPARABLE_END_TO_END_SCENARIOS, EndToEndScenario
+from benchmark_reporting import (
+    BenchmarkResult,
+    BenchmarkScenario,
+    GpuInfo,
+    TensorParallelSize,
+)
+from benchmark_scenarios import COMPARABLE_END_TO_END_SCENARIOS, EndToEndScenario
 
 from paged_inference import LLM
 
 
-def gpu_inventory() -> list[dict[str, str | int]]:
+def gpu_inventory() -> list[GpuInfo]:
     """Return visible GPU names and memory without creating parent CUDA contexts."""
 
     completed = subprocess.run(
@@ -25,7 +32,7 @@ def gpu_inventory() -> list[dict[str, str | int]]:
         capture_output=True,
         text=True,
     )
-    inventory = []
+    inventory: list[GpuInfo] = []
     for line in completed.stdout.splitlines():
         index, name, memory_total, memory_used = (
             value.strip() for value in line.split(",", maxsplit=3)
@@ -61,7 +68,9 @@ def run_once(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-path", type=Path, required=True)
-    parser.add_argument("--tensor-parallel-size", type=int, required=True)
+    parser.add_argument(
+        "--tensor-parallel-size", type=int, choices=(1, 2), required=True
+    )
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--kv-cache-memory-mib", type=int, default=512)
@@ -84,7 +93,7 @@ def main() -> None:
     ) as llm:
         startup_seconds = time.perf_counter() - startup_started
         initialized_gpus = gpu_inventory()[: args.tensor_parallel_size]
-        results = []
+        results: list[BenchmarkScenario] = []
         for scenario in COMPARABLE_END_TO_END_SCENARIOS:
             for _ in range(args.warmups):
                 run_once(llm, scenario)
@@ -108,10 +117,10 @@ def main() -> None:
                 }
             )
 
-    result = {
+    result: BenchmarkResult = {
         "engine": "paged_inference",
         "model_path": str(args.model_path),
-        "tensor_parallel_size": args.tensor_parallel_size,
+        "tensor_parallel_size": cast(TensorParallelSize, args.tensor_parallel_size),
         "kv_cache_memory_mib_per_gpu": args.kv_cache_memory_mib,
         "startup_seconds": startup_seconds,
         "warmups": args.warmups,

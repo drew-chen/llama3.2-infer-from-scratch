@@ -1,9 +1,81 @@
-"""Aggregate balanced benchmark passes into concise comparison results."""
+"""Type, aggregate, validate, and summarize benchmark results."""
 
 import statistics
+from typing import Literal, NotRequired, TypedDict
+
+type BenchmarkEngine = Literal["paged_inference", "vllm"]
+type TensorParallelSize = Literal[1, 2]
+type OutputTokenIds = list[list[int]]
 
 
-def aggregate_passes(pass_results: list[dict[str, object]]) -> dict[str, object]:
+class GpuInfo(TypedDict):
+    """GPU metadata captured by the paged-inference runner."""
+
+    index: int
+    name: str
+    memory_total_mib: int
+    memory_used_mib: int
+
+
+class BenchmarkScenario(TypedDict):
+    """Measurements and output for one benchmark workload."""
+
+    scenario: str
+    concurrency: int
+    output_tokens_per_request: int
+    run_seconds: list[float]
+    output_token_ids: OutputTokenIds
+    prompt: str
+    prompt_tokens_per_request: NotRequired[int]
+    request_latency_ms: float
+    output_tokens_per_second: float
+
+
+class BenchmarkResult(TypedDict):
+    """Serializable result produced by one benchmark pass."""
+
+    engine: BenchmarkEngine
+    startup_seconds: float
+    runs: int
+    results: list[BenchmarkScenario]
+    model_path: NotRequired[str]
+    tensor_parallel_size: TensorParallelSize
+    kv_cache_memory_mib_per_gpu: NotRequired[int]
+    warmups: NotRequired[int]
+    initialized_gpus: NotRequired[list[GpuInfo]]
+    startup_seconds_by_pass: NotRequired[list[float]]
+    vllm_version: NotRequired[str]
+    torch_version: NotRequired[str]
+    device: NotRequired[str]
+
+
+class ConciseScenarioResult(TypedDict):
+    """Scenario fields retained in human-facing comparison output."""
+
+    scenario: str
+    request_latency_ms: float
+    output_tokens_per_second: float
+
+
+class ConciseBenchmarkResult(TypedDict):
+    """Benchmark fields retained in human-facing comparison output."""
+
+    engine: BenchmarkEngine
+    tensor_parallel_size: TensorParallelSize
+    startup_seconds: float
+    runs: int
+    results: list[ConciseScenarioResult]
+
+
+class BenchmarkSpeedup(TypedDict):
+    """Candidate-over-baseline speedups for one scenario."""
+
+    scenario: str
+    latency_speedup: float
+    throughput_speedup: float
+
+
+def aggregate_passes(pass_results: list[BenchmarkResult]) -> BenchmarkResult:
     """Combine samples after validating equivalent AB/BA passes."""
 
     if not pass_results:
@@ -67,7 +139,7 @@ def aggregate_passes(pass_results: list[dict[str, object]]) -> dict[str, object]
     return aggregated
 
 
-def outputs_by_scenario(result: dict[str, object]) -> dict[str, object]:
+def outputs_by_scenario(result: BenchmarkResult) -> dict[str, OutputTokenIds]:
     """Return greedy output token IDs keyed by workload name."""
 
     return {
@@ -76,7 +148,7 @@ def outputs_by_scenario(result: dict[str, object]) -> dict[str, object]:
     }
 
 
-def concise_result(result: dict[str, object]) -> dict[str, object]:
+def concise_result(result: BenchmarkResult) -> ConciseBenchmarkResult:
     """Keep only the fields useful in terminal output and README tables."""
 
     return {
@@ -96,9 +168,9 @@ def concise_result(result: dict[str, object]) -> dict[str, object]:
 
 
 def speedups(
-    baseline: dict[str, object],
-    candidate: dict[str, object],
-) -> list[dict[str, float | str]]:
+    baseline: BenchmarkResult,
+    candidate: BenchmarkResult,
+) -> list[BenchmarkSpeedup]:
     """Return candidate speedups over a baseline for matching scenarios."""
 
     baseline_names = [result["scenario"] for result in baseline["results"]]
