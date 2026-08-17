@@ -7,6 +7,10 @@ vLLM runtime.
 
 The project favors readable, tested control flow over production features.
 
+![Inference engine design](assets/design.png)
+
+The editable diagram is in [assets/design.excalidraw](assets/design.excalidraw).
+
 ## What's implemented
 
 - Llama 3.2 1B and 3B with grouped-query attention, RoPE, RMSNorm, and a gated
