@@ -119,27 +119,27 @@ prefix caching.
 | This engine | 96.63 ms | 109.63 ms | 437.56 ms |
 | vLLM 0.27.1 | **85.81 ms** | **94.32 ms** | **392.44 ms** |
 
-Single-node tensor-parallel tests on Modal produced identical greedy outputs for
-TP=1 and TP=2. For this small model on two L4 GPUs, communication outweighed the
-reduction in per-GPU matrix work:
+Single-node tensor-parallel tests on Modal used two L4 GPUs and produced
+identical greedy outputs for TP=1 and TP=2. The current engine uses a
+vocabulary-partitioned LM head. Bold values mark the lower latency for each
+engine pair at the same TP size:
 
 | Runtime | Batch of 1 | Batch of 4 | Batch of 4, longer |
 |---|---:|---:|---:|
-| This engine, TP=1 | 235.90 ms | 253.82 ms | 1,004.56 ms |
-| This engine, TP=2 | 245.25 ms | 271.70 ms | 1,060.05 ms |
-| vLLM 0.27.1, TP=1 | 217.76 ms | 255.52 ms | 954.43 ms |
-| vLLM 0.27.1, TP=2 | **188.98 ms** | **238.25 ms** | **842.40 ms** |
+| This engine, TP=1 | 265.39 ms | 265.35 ms | 1,032.66 ms |
+| vLLM 0.27.1, TP=1 | **219.12 ms** | **256.17 ms** | **959.61 ms** |
+| This engine, TP=2 | 300.95 ms | **318.63 ms** | 1,277.39 ms |
+| vLLM 0.27.1, TP=2 | **267.17 ms** | 339.22 ms | **1,169.51 ms** |
 
-After the LM head was partitioned by vocabulary, a follow-up engine-only Modal
-run produced TP=2 latencies of 238.16 ms, 256.45 ms, and 1,016.75 ms. Those are
-0.43%, 0.46%, and 0.22% slower than TP=1 in the same balanced run, but 2.89%,
-5.61%, and 4.08% faster than the respective replicated-LM-head TP=2 measurements
-above. Greedy outputs remained identical. The vLLM rows were not rerun, so the
-original matched comparison is retained in the table.
+At TP=2, this engine was 12.64% slower than vLLM for a single request, 6.07%
+faster for a batch of four, and 9.22% slower for the longer batch. Compared with
+its own TP=1 results, TP=2 was 13.40%, 20.08%, and 23.70% slower across the three
+workloads.
 
-Local results used three warmups and the median of ten runs. Modal results used
-a globally balanced forward/reverse order with six samples per configuration.
-Treat these as reproducible educational comparisons, not production claims.
+Local results used three warmups and the median of ten runs. The matched Modal
+run used one warmup and six measured samples per configuration across two
+balanced forward/reverse-order passes. Treat these as reproducible educational
+comparisons, not production claims.
 
 Reproduce the local and Modal benchmarks with the commands in
 [operations.md](operations.md). Benchmark implementations live in
