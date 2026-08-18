@@ -1,4 +1,4 @@
-# Llama 3.2 + vLLM-Style Inference from Scratch
+# Llama 3.2 + vLLM-Style Inference Implementation
 
 A simple, offline Llama inference engine built to show how the model and the
 runtime fit together. It implements Llama 3.2, continuous batching, paged KV

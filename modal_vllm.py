@@ -1,4 +1,17 @@
-"""Run two-GPU correctness tests or compare this engine with vLLM on Modal."""
+"""Run two-GPU correctness tests or compare this engine with vLLM on Modal.
+
+This file is both a local CLI and a description of the remote infrastructure:
+
+1. ``modal run modal_vllm.py`` executes ``main`` on the local machine.
+2. Calls ending in ``.remote(...)`` run the decorated function in its own Modal
+   container, using the image and resources declared on that function.
+3. The model checkpoint moves between those containers through a persistent
+   Modal Volume; the returned ``/models/...`` path names the shared mount.
+
+The benchmark deliberately keeps one remote GPU container alive while it runs
+all engine/TP combinations. This gives every measurement the same hardware and
+reduces machine-to-machine noise.
+"""
 
 import json
 import os
@@ -25,30 +38,63 @@ type PassResults = dict[
     TensorParallelSize,
     dict[BenchmarkEngine, list[BenchmarkResult]],
 ]
+type AggregatedResults = dict[
+    TensorParallelSize,
+    dict[BenchmarkEngine, BenchmarkResult],
+]
 
 APP_NAME = "distributed-paged-inference-vllm"
 DEFAULT_MODEL_ID = "meta-llama/Llama-3.2-3B-Instruct"
+TWO_L4_GPUS = "L4:2"
+MIB_PER_GIB = 1024
+SECONDS_PER_MINUTE = 60
+
+# Reverse the order for the second pass to reduce warm-cache and clock bias.
+FORWARD_BENCHMARK_ORDER: BenchmarkOrder = (
+    (1, "paged_inference"),
+    (1, "vllm"),
+    (2, "paged_inference"),
+    (2, "vllm"),
+)
+BALANCED_BENCHMARK_ORDERS = (
+    FORWARD_BENCHMARK_ORDER,
+    tuple(reversed(FORWARD_BENCHMARK_ORDER)),
+)
+
+# These are paths *inside* Modal containers, not paths on the local machine.
 MODEL_MOUNT_PATH = Path("/models")
 REPOSITORY_PATH = Path("/repo")
 VLLM_VENV = "/opt/vllm-venv"
 VLLM_PYTHON = f"{VLLM_VENV}/bin/python"
 
+# An App groups the independently configured remote functions below.
 app = modal.App(APP_NAME)
+# A named Volume persists after a container exits and can be mounted by multiple
+# functions. Creating it lazily makes the first run self-contained.
 model_volume = modal.Volume.from_name(
     "distributed-paged-inference-models",
     create_if_missing=True,
 )
+# Read the token only in the local CLI process, then inject it only into the
+# download container. The GPU benchmark container never receives this secret.
 local_hugging_face_token = os.environ.get("HF_TOKEN", "")
 hugging_face_secret = modal.Secret.from_dict({"HF_TOKEN": local_hugging_face_token})
 
+# Modal builds and caches this image; all three remote functions reuse it.
 image = (
     modal.Image.debian_slim(python_version="3.14")
+    # Install this project's locked runtime and dev dependencies. uv_sync does
+    # not install the local project itself, so its source is added below.
     .uv_sync(".", groups=["dev"])
+    # Keep vLLM in a separate virtualenv so its dependency versions cannot
+    # replace the educational engine's pinned Torch/Triton stack.
     .run_commands(
         f"/.uv/uv venv --python /usr/local/bin/python3 {VLLM_VENV}",
         f"/.uv/uv pip install --python {VLLM_PYTHON} vllm==0.27.1",
     )
     .env({"PYTHONPATH": "/repo:/repo/src"})
+    # Make the working tree available at /repo when a container starts. With
+    # the default copy=False, code changes do not rebuild dependency layers.
     .add_local_dir(
         Path(__file__).parent,
         remote_path=str(REPOSITORY_PATH),
@@ -73,10 +119,11 @@ def _environment() -> dict[str, str]:
 
 @app.function(
     image=image,
-    gpu="L4:2",
+    # Two L4s in one container on one host, exposed as cuda:0 and cuda:1.
+    gpu=TWO_L4_GPUS,
     cpu=2,
-    memory=8192,
-    timeout=20 * 60,
+    memory=8 * MIB_PER_GIB,
+    timeout=20 * SECONDS_PER_MINUTE,
 )
 def run_correctness_tests(full_suite: bool = False) -> None:
     """Run the two-GPU executor integration test or the complete test suite."""
@@ -91,11 +138,15 @@ def run_correctness_tests(full_suite: bool = False) -> None:
 
 @app.function(
     image=image,
+    # Mount the persistent Volume at /models in this otherwise ephemeral
+    # container and expose HF_TOKEN as an environment variable.
     volumes={MODEL_MOUNT_PATH: model_volume},
     secrets=[hugging_face_secret],
+    # Downloading is network/disk work, so this function intentionally requests
+    # no GPU. It scales and is billed independently of run_comparison.
     cpu=4,
-    memory=8192,
-    timeout=60 * 60,
+    memory=8 * MIB_PER_GIB,
+    timeout=60 * SECONDS_PER_MINUTE,
 )
 def download_model(model_id: str) -> str:
     """Download the shared checkpoint once into the existing model Volume."""
@@ -105,6 +156,8 @@ def download_model(model_id: str) -> str:
     model_path = MODEL_MOUNT_PATH / model_id.rsplit("/", maxsplit=1)[-1]
     if not (model_path / "config.json").exists():
         snapshot_download(repo_id=model_id, local_dir=model_path)
+        # Publish the completed download so a subsequently started benchmark
+        # container sees it immediately rather than waiting for auto-commit.
         model_volume.commit()
     else:
         print(f"Reusing checkpoint at {model_path}")
@@ -120,45 +173,87 @@ def _benchmark_command(
     output_path: Path,
 ) -> list[str]:
     if engine == "paged_inference":
-        return [
-            sys.executable,
-            "benchmarks/benchmark_tensor_parallel.py",
-            "--model-path",
+        python, script = sys.executable, "benchmarks/benchmark_tensor_parallel.py"
+    elif engine == "vllm":
+        python, script = VLLM_PYTHON, "benchmarks/benchmark_vllm.py"
+    else:
+        raise ValueError(f"unknown engine: {engine}")
+
+    return [
+        python,
+        script,
+        "--model-path",
+        model_path,
+        "--tensor-parallel-size",
+        str(tensor_parallel_size),
+        "--warmups",
+        str(warmups),
+        "--runs",
+        str(runs),
+        "--output",
+        str(output_path),
+    ]
+
+
+def _run_benchmark(
+    configuration: BenchmarkConfiguration,
+    *,
+    model_path: str,
+    warmups: int,
+    runs: int,
+    pass_index: int,
+    order_index: int,
+) -> BenchmarkResult:
+    """Run one engine/TP configuration and read its JSON result."""
+
+    tensor_parallel_size, engine = configuration
+    output_path = Path(
+        f"/tmp/tp-{tensor_parallel_size}-pass-{pass_index}-"
+        f"order-{order_index}-{engine}.json"
+    )
+    subprocess.run(
+        _benchmark_command(
+            engine,
             model_path,
-            "--tensor-parallel-size",
-            str(tensor_parallel_size),
-            "--warmups",
-            str(warmups),
-            "--runs",
-            str(runs),
-            "--output",
-            str(output_path),
-        ]
-    if engine == "vllm":
-        return [
-            VLLM_PYTHON,
-            "benchmarks/benchmark_vllm.py",
-            "--model-path",
-            model_path,
-            "--tensor-parallel-size",
-            str(tensor_parallel_size),
-            "--warmups",
-            str(warmups),
-            "--runs",
-            str(runs),
-            "--output",
-            str(output_path),
-        ]
-    raise ValueError(f"unknown engine: {engine}")
+            tensor_parallel_size,
+            warmups,
+            runs,
+            output_path,
+        ),
+        cwd=REPOSITORY_PATH,
+        env=_environment(),
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    return cast(
+        BenchmarkResult,
+        json.loads(output_path.read_text(encoding="utf-8")),
+    )
+
+
+def _aggregate_results(pass_results: PassResults) -> AggregatedResults:
+    """Combine both balanced passes for each TP size and engine."""
+
+    return {
+        tensor_parallel_size: {
+            engine: aggregate_passes(pass_results[tensor_parallel_size][engine])
+            for engine in ("paged_inference", "vllm")
+        }
+        for tensor_parallel_size in (1, 2)
+    }
 
 
 @app.function(
     image=image,
-    gpu="L4:2",
+    # Reserve both same-host L4s even for the TP=1 cases so TP=1 and TP=2 are
+    # measured in the same container. Each benchmark chooses how many to use.
+    gpu=TWO_L4_GPUS,
+    # The same named Volume is mounted at the same path returned by
+    # download_model, making model_path meaningful in this new container.
     volumes={MODEL_MOUNT_PATH: model_volume},
     cpu=4,
-    memory=16384,
-    timeout=2 * 60 * 60,
+    memory=16 * MIB_PER_GIB,
+    timeout=120 * SECONDS_PER_MINUTE,
 )
 def run_comparison(
     model_path: str,
@@ -167,55 +262,37 @@ def run_comparison(
 ) -> dict[str, object]:
     """Compare both engines and TP sizes in balanced order."""
 
-    orders: tuple[BenchmarkOrder, ...] = (
-        ((1, "paged_inference"), (1, "vllm"), (2, "paged_inference"), (2, "vllm")),
-        ((2, "vllm"), (2, "paged_inference"), (1, "vllm"), (1, "paged_inference")),
-    )
     pass_results: PassResults = {
         tensor_parallel_size: {"paged_inference": [], "vllm": []}
         for tensor_parallel_size in (1, 2)
     }
-    for pass_index, order in enumerate(orders):
-        for order_index, (tensor_parallel_size, engine) in enumerate(order):
-            output_path = Path(
-                f"/tmp/tp-{tensor_parallel_size}-pass-{pass_index}-"
-                f"order-{order_index}-{engine}.json"
-            )
-            subprocess.run(
-                _benchmark_command(
-                    engine,
-                    model_path,
-                    tensor_parallel_size,
-                    warmups,
-                    runs_per_pass,
-                    output_path,
-                ),
-                cwd=REPOSITORY_PATH,
-                env=_environment(),
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+    for pass_index, order in enumerate(BALANCED_BENCHMARK_ORDERS):
+        for order_index, configuration in enumerate(order):
+            tensor_parallel_size, engine = configuration
             pass_results[tensor_parallel_size][engine].append(
-                cast(
-                    BenchmarkResult,
-                    json.loads(output_path.read_text(encoding="utf-8")),
+                _run_benchmark(
+                    configuration,
+                    model_path=model_path,
+                    warmups=warmups,
+                    runs=runs_per_pass,
+                    pass_index=pass_index,
+                    order_index=order_index,
                 )
             )
 
-    comparisons = {}
+    aggregated = _aggregate_results(pass_results)
+    comparisons: dict[str, object] = {}
     for tensor_parallel_size in (1, 2):
-        paged_inference = aggregate_passes(
-            pass_results[tensor_parallel_size]["paged_inference"]
-        )
-        vllm = aggregate_passes(pass_results[tensor_parallel_size]["vllm"])
+        paged_inference = aggregated[tensor_parallel_size]["paged_inference"]
+        vllm = aggregated[tensor_parallel_size]["vllm"]
         comparisons[f"tp{tensor_parallel_size}"] = {
             "paged_inference": concise_result(paged_inference),
             "vllm": concise_result(vllm),
             "vllm_speedups": speedups(paged_inference, vllm),
         }
 
-    tp1 = aggregate_passes(pass_results[1]["paged_inference"])
-    tp2 = aggregate_passes(pass_results[2]["paged_inference"])
+    tp1 = aggregated[1]["paged_inference"]
+    tp2 = aggregated[2]["paged_inference"]
     if outputs_by_scenario(tp1) != outputs_by_scenario(tp2):
         raise RuntimeError("TP=1 and TP=2 produced different greedy token IDs")
 
@@ -223,7 +300,8 @@ def run_comparison(
         "model_path": model_path,
         "runs_per_pass": runs_per_pass,
         "execution_order": [
-            [list(configuration) for configuration in order] for order in orders
+            [list(configuration) for configuration in order]
+            for order in BALANCED_BENCHMARK_ORDERS
         ],
         "tp_outputs_match": True,
         "paged_inference_tp2_speedups": speedups(tp1, tp2),
@@ -241,12 +319,17 @@ def main(
     warmups: int = 1,
     runs_per_pass: int = 3,
 ) -> None:
+    """Parse ``modal run`` arguments locally and orchestrate remote calls."""
+
     if mode == "correctness":
+        # .remote blocks until the remote container finishes and forwards logs.
         run_correctness_tests.remote(full_suite)
         return
     if mode != "benchmark":
         raise ValueError("mode must be 'correctness' or 'benchmark'")
     if not local_hugging_face_token:
         raise ValueError("HF_TOKEN is required in the local environment")
+    # These are two sequential remote calls in differently configured
+    # containers. The committed Volume is the handoff between them.
     model_path = download_model.remote(model_id)
     run_comparison.remote(model_path, warmups, runs_per_pass)
