@@ -90,12 +90,12 @@ class LlamaForCausalLM(nn.Module):
         if kv_cache.shape[0] != len(self.layers):
             raise ValueError("kv_cache must contain one cache tensor per layer")
 
-        device = self.embed_tokens.weight.device
-        input_ids = input_ids.to(device=device, dtype=torch.long)
-        positions = positions.to(device=device, dtype=torch.long)
-        metadata = metadata.to(device)
         hidden_states = self.embed_tokens(input_ids)
-        position_embeddings = self.rotary_emb(positions)
+        cos, sin = self.rotary_emb(positions)
+        position_embeddings = (
+            cos.to(dtype=hidden_states.dtype),
+            sin.to(dtype=hidden_states.dtype),
+        )
         for layer_idx, decoder_layer in enumerate(self.layers):
             hidden_states = decoder_layer(
                 hidden_states,

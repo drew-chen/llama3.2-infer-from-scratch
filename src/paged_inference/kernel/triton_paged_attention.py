@@ -136,6 +136,8 @@ def triton_paged_attention(
     )
     if key_cache.stride() != cache_strides or value_cache.stride() != cache_strides:
         raise ValueError("Triton paged attention requires block-major K/V cache views")
+    if not queries.is_cuda:
+        raise ValueError("Triton paged attention requires CUDA tensors")
 
     num_queries, num_query_heads, head_dim = queries.shape
     output = torch.empty_like(queries)

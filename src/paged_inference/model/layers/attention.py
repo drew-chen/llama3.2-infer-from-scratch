@@ -8,7 +8,6 @@ from paged_inference.kernel.paged_attention import (
     AttentionBackend,
     AttentionMetadata,
     attention,
-    write_to_paged_cache,
 )
 from paged_inference.model.layers.parallel import (
     DEFAULT_PARALLEL_CTX,
@@ -85,15 +84,14 @@ class LlamaAttention(nn.Module):
             output: ``[num_tokens, hidden_size]``
         """
 
-        num_tokens = hidden_states.shape[0]
-        queries = self.q_proj(hidden_states).view(
-            num_tokens, self.num_attention_heads, self.head_dim
+        queries = self.q_proj(hidden_states).unflatten(
+            -1, (self.num_attention_heads, self.head_dim)
         )
-        keys = self.k_proj(hidden_states).view(
-            num_tokens, self.num_key_value_heads, self.head_dim
+        keys = self.k_proj(hidden_states).unflatten(
+            -1, (self.num_key_value_heads, self.head_dim)
         )
-        values = self.v_proj(hidden_states).view(
-            num_tokens, self.num_key_value_heads, self.head_dim
+        values = self.v_proj(hidden_states).unflatten(
+            -1, (self.num_key_value_heads, self.head_dim)
         )
         queries, keys = apply_rotary_embedding(
             queries,
@@ -101,23 +99,11 @@ class LlamaAttention(nn.Module):
             position_embeddings,
         )
 
-        # Splitting the contiguous block-major cache creates zero-copy views.
-        # Their known block stride skips the other K/V section in each block.
-        key_cache = layer_kv_cache[:, 0]
-        value_cache = layer_kv_cache[:, 1]
-        write_to_paged_cache(
-            keys,
-            values,
-            key_cache,
-            value_cache,
-            metadata.slot_mapping,
-        )
         output = attention(
             queries,
             keys,
             values,
-            key_cache,
-            value_cache,
+            layer_kv_cache,
             metadata,
             backend=self.attention_backend,
         )

@@ -3,7 +3,6 @@
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from time import monotonic
 
 
 class RequestStatus(Enum):
@@ -21,7 +20,6 @@ class EngineRequest:
     request_id: uuid.UUID
     prompt_token_ids: list[int]
     max_new_tokens: int
-    arrival_time: float = field(default_factory=monotonic)
     output_token_ids: list[int] = field(default_factory=list)
     num_computed_tokens: int = 0
     status: RequestStatus = RequestStatus.WAITING

@@ -22,8 +22,8 @@ def apply_rotary_embedding(
     """Rotate Q and K using the cosine and sine values for each token position."""
 
     cos, sin = position_embeddings
-    cos = cos.unsqueeze(1).to(dtype=queries.dtype)
-    sin = sin.unsqueeze(1).to(dtype=queries.dtype)
+    cos = cos.unsqueeze(1)
+    sin = sin.unsqueeze(1)
     # This is a 2D rotation of each paired feature by its position-dependent
     # angle; applying it to both Q and K makes their dot product relative.
     return (
@@ -83,9 +83,8 @@ class LlamaRotaryEmbedding(nn.Module):
             original_context_length / wavelengths - low_frequency_factor
         ) / (high_frequency_factor - low_frequency_factor)
         interpolated_frequencies = (
-            (1 - smooth_factor) * frequencies / factor
-            + smooth_factor * frequencies
-        )
+            1 - smooth_factor
+        ) * frequencies / factor + smooth_factor * frequencies
 
         # Preserve high frequencies, stretch low frequencies, and transition
         # smoothly between the two around the original context length.
@@ -109,7 +108,7 @@ class LlamaRotaryEmbedding(nn.Module):
         # then repeat the angles for the two halves rotated as pairs.
         frequencies = torch.outer(
             positions.to(dtype=torch.float32),
-            self.inv_freq.to(device=positions.device),
+            self.inv_freq,
         )
         embeddings = torch.cat((frequencies, frequencies), dim=-1)
         return embeddings.cos(), embeddings.sin()

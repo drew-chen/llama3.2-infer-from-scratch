@@ -1,5 +1,4 @@
 import uuid
-from time import monotonic
 
 from paged_inference.engine.request import EngineRequest, RequestStatus
 from paged_inference.input_processor import InputProcessor
@@ -13,9 +12,7 @@ class StubTokenizer:
 def test_process__creates_request_state() -> None:
     processor = InputProcessor(StubTokenizer())
 
-    before_process = monotonic()
     request = processor.process("paged attention", max_new_tokens=32)
-    after_process = monotonic()
 
     assert isinstance(request, EngineRequest)
     assert request.prompt_token_ids == [5, 9]
@@ -23,7 +20,6 @@ def test_process__creates_request_state() -> None:
     assert request.output_token_ids == []
     assert request.num_computed_tokens == 0
     assert request.status is RequestStatus.WAITING
-    assert before_process <= request.arrival_time <= after_process
     assert isinstance(request.request_id, uuid.UUID)
     assert request.request_id.version == 4
 

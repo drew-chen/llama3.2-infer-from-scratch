@@ -136,7 +136,7 @@ def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
         query_start_locations=torch.tensor([0, 3, 4]),
         sequence_lengths=torch.tensor([3, 4]),
         block_tables=torch.tensor([[0], [1]]),
-        slot_mapping=torch.empty(0, dtype=torch.long),
+        slot_mapping=torch.tensor([0, 1, 2, 4]),
     )
     decode_calls: list[tuple[torch.Tensor, torch.Tensor, str]] = []
 
@@ -156,8 +156,7 @@ def test_attention__mixed_batch_uses_dense_prefill_and_paged_decode(
         queries,
         keys,
         values,
-        kv_cache[:, 0],
-        kv_cache[:, 1],
+        kv_cache,
         metadata,
         backend="triton",
     )
@@ -193,7 +192,7 @@ def test_attention__all_decode_uses_inputs_without_gathering(
         query_start_locations=torch.tensor([0, 1, 2]),
         sequence_lengths=torch.tensor([3, 5]),
         block_tables=torch.tensor([[0, 0], [1, 0]]),
-        slot_mapping=torch.empty(0, dtype=torch.long),
+        slot_mapping=torch.tensor([0, 4]),
         is_all_decode=True,
     )
     expected = torch.full_like(queries, 9.0)
@@ -204,8 +203,7 @@ def test_attention__all_decode_uses_inputs_without_gathering(
         queries,
         keys,
         values,
-        kv_cache[:, 0],
-        kv_cache[:, 1],
+        kv_cache,
         metadata,
     )
 
@@ -225,15 +223,14 @@ def test_attention__triton_backend_uses_sdpa_for_prefill() -> None:
         query_start_locations=torch.tensor([0, 3]),
         sequence_lengths=torch.tensor([3]),
         block_tables=torch.tensor([[0]]),
-        slot_mapping=torch.empty(0, dtype=torch.long),
+        slot_mapping=torch.tensor([0, 1, 2]),
     )
 
     output = attention(
         queries,
         keys,
         values,
-        torch.empty(1, 1, 4, 4),
-        torch.empty(1, 1, 4, 4),
+        torch.empty(1, 2, 1, 4, 4),
         metadata,
         backend="triton",
     )

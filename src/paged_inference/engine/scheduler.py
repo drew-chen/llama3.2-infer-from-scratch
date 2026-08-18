@@ -50,7 +50,7 @@ class Scheduler:
 
         First try to extend every running request's cache. If one cannot obtain
         the required blocks, preempt it by freeing its blocks and returning it to
-        the waiting queue for full-history recomputation. Then admit waiting
+        the waiting queue for prefill-style recomputation. Then admit waiting
         requests in first-come, first-served order until the next request cannot
         fit.
         """

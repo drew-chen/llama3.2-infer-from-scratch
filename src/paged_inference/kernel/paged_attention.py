@@ -6,6 +6,8 @@ from typing import Literal
 import torch
 from torch.nn import functional as F
 
+from paged_inference.kernel.triton_paged_attention import triton_paged_attention
+
 
 @dataclass(slots=True)
 class AttentionMetadata:
@@ -34,22 +36,9 @@ class AttentionMetadata:
     # True when query row i is the one decode token for request i.
     is_all_decode: bool = False
 
-    def to(self, device: torch.device | str) -> AttentionMetadata:
-        """Return metadata as ``torch.long`` tensors on ``device``."""
-
-        return AttentionMetadata(
-            query_start_locations=self.query_start_locations.to(
-                device=device, dtype=torch.long
-            ),
-            sequence_lengths=self.sequence_lengths.to(device=device, dtype=torch.long),
-            block_tables=self.block_tables.to(device=device, dtype=torch.long),
-            slot_mapping=self.slot_mapping.to(device=device, dtype=torch.long),
-            is_all_decode=self.is_all_decode,
-        )
-
 
 @torch.inference_mode()
-def write_to_paged_cache(
+def _write_to_paged_cache(
     keys: torch.Tensor,
     values: torch.Tensor,
     key_cache: torch.Tensor,
@@ -150,45 +139,7 @@ def paged_attention(
         raise ValueError(f"unknown attention backend: {backend}")
     if queries.shape[0] != sequence_lengths.numel():
         raise ValueError("paged attention accepts exactly one decode token per request")
-    triton_tensors = (
-        queries,
-        key_cache,
-        value_cache,
-        sequence_lengths,
-        block_tables,
-    )
-    contiguous_tensors = queries, sequence_lengths, block_tables
-    num_kv_heads, block_size, head_dim = key_cache.shape[1:]
-    cache_strides = (
-        2 * num_kv_heads * block_size * head_dim,
-        block_size * head_dim,
-        head_dim,
-        1,
-    )
-    triton_supported = (
-        queries.is_cuda
-        and all(tensor.device == queries.device for tensor in triton_tensors)
-        and queries.dtype in (torch.float16, torch.bfloat16, torch.float32)
-        and queries.shape[-1] <= 256
-        # We own the Q/K/V production, KV-cache layout, and metadata creation,
-        # so the Triton path supports the single known stride pattern produced
-        # by splitting our contiguous block-major cache into K/V views.
-        and all(tensor.is_contiguous() for tensor in contiguous_tensors)
-        and key_cache.stride() == cache_strides
-        and value_cache.stride() == cache_strides
-        and queries.shape[1] % num_kv_heads == 0
-    )
-    if backend == "triton" and not triton_supported:
-        raise ValueError(
-            "Triton paged attention requires CUDA tensors with FP16, BF16, or "
-            "FP32 values, contiguous inputs, block-major K/V cache views, "
-            "head_dim <= 256, and compatible GQA head counts"
-        )
-    if backend == "triton" or (backend == "auto" and triton_supported):
-        from paged_inference.kernel.triton_paged_attention import (
-            triton_paged_attention,
-        )
-
+    if backend == "triton" or (backend == "auto" and queries.is_cuda):
         return triton_paged_attention(
             queries,
             key_cache,
@@ -227,18 +178,27 @@ def attention(
     queries: torch.Tensor,
     keys: torch.Tensor,
     values: torch.Tensor,
-    key_cache: torch.Tensor,
-    value_cache: torch.Tensor,
+    kv_cache: torch.Tensor,
     metadata: AttentionMetadata,
     backend: AttentionBackend = "auto",
 ) -> torch.Tensor:
     """Route prefill/recomputation to SDPA and decode to paged attention.
 
-    Full-history requests use their new dense K/V tensors with causal SDPA.
-    One-token decode requests read their history from the paged cache. In an
-    all-decode batch, query row ``i`` already belongs to metadata row ``i``, so
-    it can call paged attention directly without gathering and scattering rows.
+    First write the new K/V vectors to their assigned cache slots. Prefill and
+    recomputation use the dense K/V tensors with causal SDPA, while decode reads
+    the cached K/V history through paged attention.
     """
+
+    # Indexing the contiguous block-major cache creates zero-copy K/V views.
+    key_cache = kv_cache[:, 0]
+    value_cache = kv_cache[:, 1]
+    _write_to_paged_cache(
+        keys,
+        values,
+        key_cache,
+        value_cache,
+        metadata.slot_mapping,
+    )
 
     if metadata.is_all_decode:
         # The mixed-batch path selects decode rows with index tensors. Here
@@ -256,11 +216,12 @@ def attention(
     output = torch.empty_like(queries)
     decode_token_indices: list[int] = []
     decode_request_indices: list[int] = []
-    for request_idx in range(metadata.sequence_lengths.numel()):
-        query_start = int(metadata.query_start_locations[request_idx].item())
-        query_end = int(metadata.query_start_locations[request_idx + 1].item())
+    query_start_locations: list[int] = metadata.query_start_locations.tolist()
+    sequence_lengths: list[int] = metadata.sequence_lengths.tolist()
+    for request_idx, sequence_length in enumerate(sequence_lengths):
+        query_start = query_start_locations[request_idx]
+        query_end = query_start_locations[request_idx + 1]
         query_count = query_end - query_start
-        sequence_length = int(metadata.sequence_lengths[request_idx].item())
 
         if query_count == sequence_length:
             output[query_start:query_end] = _prefill_attention(
@@ -273,8 +234,8 @@ def attention(
             decode_request_indices.append(request_idx)
         else:
             raise ValueError(
-                "each request must schedule either its full history for "
-                "prefill/recomputation or one decode token"
+                "each request must schedule either all tokens for prefill or "
+                "recomputation, or one token for decode"
             )
 
     if decode_token_indices:
