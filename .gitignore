@@ -3,6 +3,7 @@
 __pycache__/
 *.py[cod]
 .agents
+.vscode/
 
 # Downloaded model artifacts are reproducible and can be several GB.
 models/

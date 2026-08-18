@@ -1,17 +1,25 @@
 # Llama 3.2 + vLLM-Style Inference from Scratch
 
-A compact, offline Llama inference engine built to show how the model and the
+A simple, offline Llama inference engine built to show how the model and the
 runtime fit together. It implements Llama 3.2, continuous batching, paged KV
 caching, custom attention kernels, and tensor parallelism without using the
 vLLM runtime.
 
-The project favors readable, tested control flow over production features.
+Inference engine design (cropped):
 
-![Inference engine design](assets/design.png)
+![Inference engine design](assets/design-cropped.png)
 
-The editable diagram is in [assets/design.excalidraw](assets/design.excalidraw).
+Llama 3.2 with tensor parallelism details (cropped):
+![Tensor parallel Llama 3.2 design](assets/tensor-parallel-details-cropped.png)
 
-## What's implemented
+Full excalidraws at [assets/design.excalidraw](assets/design.excalidraw) and [assets/tensor-parallel-details.excalidraw](assets/tensor-parallel-details.excalidraw).
+
+
+## Features and scope
+
+This is an educational engine, not a replacement for vLLM.
+
+### Implemented
 
 - Llama 3.2 1B and 3B with grouped-query attention, RoPE, RMSNorm, and a gated
   MLP.
@@ -22,6 +30,19 @@ The editable diagram is in [assets/design.excalidraw](assets/design.excalidraw).
 - PyTorch reference and Triton kernels for paged decode attention.
 - Single-node tensor parallelism with one NCCL worker per GPU.
 - A synchronous `LLM.generate()` API with greedy decoding.
+
+### Out of scope
+
+- An asyncio serving API for submitting requests while the engine is running,
+  streaming results, and cancellation. The engine and scheduler support later
+  request arrivals, but the public API only exposes synchronous offline batches.
+- Models other than bias-free Llama 3.2 1B/3B checkpoints with tied embeddings,
+  and hardware other than CUDA GPUs.
+- Multi-node execution and pipeline parallelism.
+- Sampling strategies other than greedy decoding.
+- Chunked prefill and prefix caching.
+- Quantization, speculative decoding, and CUDA graphs.
+- A split-K or otherwise production-optimized Triton decode kernel.
 
 ## Quick start
 
@@ -53,13 +74,13 @@ on one host.
 2. The scheduler selects requests and allocates physical KV-cache blocks.
 3. Each execution rank runs its local attention and MLP shards and writes to its
    rank-local paged KV cache.
-4. Prefill and recomputation use causal SDPA; one-token decode uses paged
-   attention.
+4. Prefill and recomputation use causal SDPA and one-token decode uses a custom
+   Triton paged attention.
 5. Rank zero selects the next tokens, finished requests release their blocks,
    and the scheduler builds the next batch.
 
 The scheduler can admit waiting requests while others decode, so batch
-membership may change on every step. The public API is still offline: all
+membership may change on every step. Note: The public API is still offline: all
 requests are submitted together, with no later arrivals, streaming, or
 cancellation.
 
@@ -71,7 +92,7 @@ one worker per local GPU. It sends the same scheduled batch to every worker over
 multiprocessing pipes. Each worker holds its model shard and a rank-local paged
 KV cache. Column-parallel layers produce local output shards, while row-parallel
 layers use NCCL all-reductions to combine partial results. The LM head is
-partitioned by vocabulary; ranks send their local maximum logits and indices to
+partitioned by vocabulary: ranks send their local maximum logits and indices to
 rank zero, which selects the global greedy result and returns those token IDs to
 the parent.
 
@@ -123,18 +144,6 @@ Treat these as reproducible educational comparisons, not production claims.
 Reproduce the local and Modal benchmarks with the commands in
 [operations.md](operations.md). Benchmark implementations live in
 [`benchmarks/`](benchmarks/).
-
-## Scope
-
-This is an educational engine, not a replacement for vLLM. It currently has:
-
-- Offline synchronous generation only.
-- Bias-free Llama 3.2 1B/3B checkpoints with tied embeddings, and CUDA GPUs only.
-- Single-host tensor parallelism (no multi-node execution).
-- Greedy decoding only.
-- Full-prompt prefill with no chunked prefill or prefix caching.
-- No quantization, speculative decoding, pipeline parallelism, or CUDA graphs.
-- A deliberately simple Triton decode kernel with no split-K.
 
 ## Development
 
