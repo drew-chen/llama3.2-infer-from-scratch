@@ -1,4 +1,4 @@
-# Llama 3.2 + vLLM-Style Inference Implementation
+# vLLM-Style Llama Inference Engine with Tensor Parallelism
 
 A simple, offline Llama inference engine built to show how the model and the
 runtime fit together. It implements Llama 3.2, continuous batching, paged KV
@@ -50,7 +50,7 @@ Set up the environment and download a Llama 3.2 checkpoint by following
 [operations.md](operations.md), then run:
 
 ```python
-from paged_inference import LLM
+from llm_inference import LLM
 
 with LLM(
     "models/Llama-3.2-3B-Instruct",

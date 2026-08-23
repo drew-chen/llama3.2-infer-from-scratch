@@ -4,8 +4,8 @@ import uuid
 from collections import deque
 from math import ceil
 
-from paged_inference.config import EngineConfig
-from paged_inference.engine.request import EngineRequest
+from llm_inference.config import EngineConfig
+from llm_inference.engine.request import EngineRequest
 
 # block table is a list of physical ids, where each idx represents a logical block id
 type BlockTable = list[int]

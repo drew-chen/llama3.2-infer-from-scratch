@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from transformers import LlamaConfig
 
-from paged_inference.model.layers.parallel import (
+from llm_inference.model.layers.parallel import (
     DEFAULT_PARALLEL_CTX,
     ColumnParallelLinear,
     RowParallelLinear,

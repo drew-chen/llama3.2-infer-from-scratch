@@ -1,7 +1,7 @@
 import uuid
 
-from paged_inference.engine.request import EngineRequest, RequestStatus
-from paged_inference.input_processor import InputProcessor
+from llm_inference.engine.request import EngineRequest, RequestStatus
+from llm_inference.input_processor import InputProcessor
 
 
 class StubTokenizer:

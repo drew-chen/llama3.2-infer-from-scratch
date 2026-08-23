@@ -93,7 +93,7 @@ class EngineConfig:
         kv_block_size_tokens: int = DEFAULT_KV_BLOCK_SIZE_TOKENS,
         cache_dtype: torch.dtype | str | None = None,
         tensor_parallel_size: int = 1,
-    ) -> EngineConfig:
+    ) -> "EngineConfig":
         """Build engine configuration from a Hugging Face model config."""
 
         model_config = AutoConfig.from_pretrained(model_path)

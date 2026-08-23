@@ -3,8 +3,8 @@
 from collections import deque
 from dataclasses import dataclass
 
-from paged_inference.engine.kv_cache import KVCacheManager
-from paged_inference.engine.request import EngineRequest, RequestStatus
+from llm_inference.engine.kv_cache import KVCacheManager
+from llm_inference.engine.request import EngineRequest, RequestStatus
 
 
 @dataclass

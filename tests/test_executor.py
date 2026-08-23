@@ -7,15 +7,15 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from paged_inference.engine.request import EngineRequest
-from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.executor import (
+from llm_inference.engine.request import EngineRequest
+from llm_inference.engine.scheduler import ScheduledWork
+from llm_inference.executor import (
     LocalExecutor,
     MultiProcExecutor,
     _WorkerResponse,
 )
-from paged_inference.model.llama import LlamaForCausalLM
-from paged_inference.model.runner import ModelRunner
+from llm_inference.model.llama import LlamaForCausalLM
+from llm_inference.model.runner import ModelRunner
 
 
 def make_executor_with_pipes(
@@ -91,8 +91,8 @@ def test_multi_proc_executor_wait_for_responses__uses_one_deadline(
         return [next(ready_connections)]
 
     times = iter([10.0, 11.0, 13.0])
-    monkeypatch.setattr("paged_inference.executor.time.monotonic", lambda: next(times))
-    monkeypatch.setattr("paged_inference.executor.mp_connection.wait", fake_wait)
+    monkeypatch.setattr("llm_inference.executor.time.monotonic", lambda: next(times))
+    monkeypatch.setattr("llm_inference.executor.mp_connection.wait", fake_wait)
 
     executor._wait_for_responses(
         expected_kinds=[_WorkerResponse.RESULT, _WorkerResponse.DONE]

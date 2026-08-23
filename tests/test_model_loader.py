@@ -5,9 +5,9 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from paged_inference.model.layers import TensorParallelContext
-from paged_inference.model.llama import LlamaForCausalLM
-from paged_inference.model.loader import load_hf_safetensors
+from llm_inference.model.layers import TensorParallelContext
+from llm_inference.model.llama import LlamaForCausalLM
+from llm_inference.model.loader import load_hf_safetensors
 
 
 def _hf_state(model: LlamaForCausalLM) -> dict[str, torch.Tensor]:

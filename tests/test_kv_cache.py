@@ -2,8 +2,8 @@ import uuid
 
 import pytest
 
-from paged_inference.engine.kv_cache import KVCacheManager
-from paged_inference.engine.request import EngineRequest
+from llm_inference.engine.kv_cache import KVCacheManager
+from llm_inference.engine.request import EngineRequest
 
 
 def make_request(prompt_token_ids: list[int]) -> EngineRequest:

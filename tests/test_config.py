@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from paged_inference.config import EngineConfig
+from llm_inference.config import EngineConfig
 
 
 def write_hugging_face_config(

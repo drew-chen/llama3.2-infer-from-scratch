@@ -28,10 +28,10 @@ from typing import Self
 import torch
 import torch.distributed as dist
 
-from paged_inference.config import EngineConfig
-from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.kernel.paged_attention import AttentionBackend
-from paged_inference.model.runner import ModelRunner
+from llm_inference.config import EngineConfig
+from llm_inference.engine.scheduler import ScheduledWork
+from llm_inference.kernel.paged_attention import AttentionBackend
+from llm_inference.model.runner import ModelRunner
 
 _SHUTDOWN_TIMEOUT_SECONDS = 5.0
 _RESPONSE_TIMEOUT_SECONDS = 300.0
@@ -110,7 +110,7 @@ def _worker_main(
     except Exception:  # noqa: BLE001 -- report arbitrary worker failures to the driver.
         try:
             connection.send((_WorkerResponse.ERROR, traceback.format_exc()))
-        except BrokenPipeError, EOFError, OSError:
+        except (BrokenPipeError, EOFError, OSError):
             pass
     finally:
         if process_group_initialized and dist.is_initialized():
@@ -286,7 +286,7 @@ class MultiProcExecutor:
             if process.is_alive():
                 try:
                     connection.send((_WorkerCommand.SHUTDOWN, None))
-                except BrokenPipeError, EOFError, OSError:
+                except (BrokenPipeError, EOFError, OSError):
                     pass
 
         # Give the whole worker group one shared grace period, rather than one

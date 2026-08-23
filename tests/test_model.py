@@ -4,13 +4,13 @@ from transformers.models.llama.modeling_llama import (
     LlamaRotaryEmbedding as TransformersLlamaRotaryEmbedding,
 )
 
-from paged_inference.kernel.paged_attention import AttentionMetadata
-from paged_inference.model.layers import (
+from llm_inference.kernel.paged_attention import AttentionMetadata
+from llm_inference.model.layers import (
     GreedySampler,
     LlamaRotaryEmbedding,
     TensorParallelContext,
 )
-from paged_inference.model.llama import LlamaForCausalLM
+from llm_inference.model.llama import LlamaForCausalLM
 
 
 def test_rotary_embedding_forward__position_zero_returns_one_and_zero(

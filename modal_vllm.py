@@ -43,7 +43,7 @@ type AggregatedResults = dict[
     dict[BenchmarkEngine, BenchmarkResult],
 ]
 
-APP_NAME = "distributed-paged-inference-vllm"
+APP_NAME = "tensor-parallel-llm-inference-vllm"
 DEFAULT_MODEL_ID = "meta-llama/Llama-3.2-3B-Instruct"
 TWO_L4_GPUS = "L4:2"
 MIB_PER_GIB = 1024
@@ -51,9 +51,9 @@ SECONDS_PER_MINUTE = 60
 
 # Reverse the order for the second pass to reduce warm-cache and clock bias.
 FORWARD_BENCHMARK_ORDER: BenchmarkOrder = (
-    (1, "paged_inference"),
+    (1, "llm_inference"),
     (1, "vllm"),
-    (2, "paged_inference"),
+    (2, "llm_inference"),
     (2, "vllm"),
 )
 BALANCED_BENCHMARK_ORDERS = (
@@ -70,7 +70,8 @@ VLLM_PYTHON = f"{VLLM_VENV}/bin/python"
 # An App groups the independently configured remote functions below.
 app = modal.App(APP_NAME)
 # A named Volume persists after a container exits and can be mounted by multiple
-# functions. Creating it lazily makes the first run self-contained.
+# functions. Keep its legacy name so existing downloaded checkpoints remain
+# available after the repository rename.
 model_volume = modal.Volume.from_name(
     "distributed-paged-inference-models",
     create_if_missing=True,
@@ -82,7 +83,7 @@ hugging_face_secret = modal.Secret.from_dict({"HF_TOKEN": local_hugging_face_tok
 
 # Modal builds and caches this image; all three remote functions reuse it.
 image = (
-    modal.Image.debian_slim(python_version="3.14")
+    modal.Image.debian_slim(python_version="3.12")
     # Install this project's locked runtime and dev dependencies. uv_sync does
     # not install the local project itself, so its source is added below.
     .uv_sync(".", groups=["dev"])
@@ -172,7 +173,7 @@ def _benchmark_command(
     runs: int,
     output_path: Path,
 ) -> list[str]:
-    if engine == "paged_inference":
+    if engine == "llm_inference":
         python, script = sys.executable, "benchmarks/benchmark_tensor_parallel.py"
     elif engine == "vllm":
         python, script = VLLM_PYTHON, "benchmarks/benchmark_vllm.py"
@@ -237,7 +238,7 @@ def _aggregate_results(pass_results: PassResults) -> AggregatedResults:
     return {
         tensor_parallel_size: {
             engine: aggregate_passes(pass_results[tensor_parallel_size][engine])
-            for engine in ("paged_inference", "vllm")
+            for engine in ("llm_inference", "vllm")
         }
         for tensor_parallel_size in (1, 2)
     }
@@ -263,7 +264,7 @@ def run_comparison(
     """Compare both engines and TP sizes in balanced order."""
 
     pass_results: PassResults = {
-        tensor_parallel_size: {"paged_inference": [], "vllm": []}
+        tensor_parallel_size: {"llm_inference": [], "vllm": []}
         for tensor_parallel_size in (1, 2)
     }
     for pass_index, order in enumerate(BALANCED_BENCHMARK_ORDERS):
@@ -283,16 +284,16 @@ def run_comparison(
     aggregated = _aggregate_results(pass_results)
     comparisons: dict[str, object] = {}
     for tensor_parallel_size in (1, 2):
-        paged_inference = aggregated[tensor_parallel_size]["paged_inference"]
+        llm_inference = aggregated[tensor_parallel_size]["llm_inference"]
         vllm = aggregated[tensor_parallel_size]["vllm"]
         comparisons[f"tp{tensor_parallel_size}"] = {
-            "paged_inference": concise_result(paged_inference),
+            "llm_inference": concise_result(llm_inference),
             "vllm": concise_result(vllm),
-            "vllm_speedups": speedups(paged_inference, vllm),
+            "vllm_speedups": speedups(llm_inference, vllm),
         }
 
-    tp1 = aggregated[1]["paged_inference"]
-    tp2 = aggregated[2]["paged_inference"]
+    tp1 = aggregated[1]["llm_inference"]
+    tp2 = aggregated[2]["llm_inference"]
     if outputs_by_scenario(tp1) != outputs_by_scenario(tp2):
         raise RuntimeError("TP=1 and TP=2 produced different greedy token IDs")
 
@@ -304,7 +305,7 @@ def run_comparison(
             for order in BALANCED_BENCHMARK_ORDERS
         ],
         "tp_outputs_match": True,
-        "paged_inference_tp2_speedups": speedups(tp1, tp2),
+        "llm_inference_tp2_speedups": speedups(tp1, tp2),
         "comparisons": comparisons,
     }
     print(json.dumps(result, indent=2))

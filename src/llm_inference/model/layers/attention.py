@@ -4,18 +4,18 @@ import torch
 from torch import nn
 from transformers import LlamaConfig
 
-from paged_inference.kernel.paged_attention import (
+from llm_inference.kernel.paged_attention import (
     AttentionBackend,
     AttentionMetadata,
     attention,
 )
-from paged_inference.model.layers.parallel import (
+from llm_inference.model.layers.parallel import (
     DEFAULT_PARALLEL_CTX,
     ColumnParallelLinear,
     RowParallelLinear,
     TensorParallelContext,
 )
-from paged_inference.model.layers.rotary_embedding import apply_rotary_embedding
+from llm_inference.model.layers.rotary_embedding import apply_rotary_embedding
 
 
 class LlamaAttention(nn.Module):

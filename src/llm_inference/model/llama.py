@@ -4,9 +4,9 @@ import torch
 from torch import nn
 from transformers import LlamaConfig
 
-from paged_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
-from paged_inference.model.layers import LlamaDecoderLayer, LlamaRotaryEmbedding
-from paged_inference.model.layers.parallel import (
+from llm_inference.kernel.paged_attention import AttentionBackend, AttentionMetadata
+from llm_inference.model.layers import LlamaDecoderLayer, LlamaRotaryEmbedding
+from llm_inference.model.layers.parallel import (
     DEFAULT_PARALLEL_CTX,
     ColumnParallelLinear,
     TensorParallelContext,

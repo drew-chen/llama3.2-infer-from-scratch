@@ -4,8 +4,8 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-import paged_inference.kernel.paged_attention as attention_module
-from paged_inference.kernel.paged_attention import (
+import llm_inference.kernel.paged_attention as attention_module
+from llm_inference.kernel.paged_attention import (
     AttentionMetadata,
     attention,
     paged_attention,
@@ -89,7 +89,7 @@ def test_paged_attention__triton_handles_late_running_maximum() -> None:
 
 
 def test_triton_paged_attention__requires_block_major_cache_views() -> None:
-    from paged_inference.kernel.triton_paged_attention import triton_paged_attention
+    from llm_inference.kernel.triton_paged_attention import triton_paged_attention
 
     queries = torch.empty(2, 4, 16).transpose(0, 1).contiguous().transpose(0, 1)
     kv_cache = torch.empty(1, 2, 2, 4, 16).transpose(3, 4)

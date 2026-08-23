@@ -6,12 +6,12 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from paged_inference import LLM
-from paged_inference.config import EngineConfig
-from paged_inference.engine.request import EngineRequest, RequestStatus
-from paged_inference.input_processor import InputProcessor
-from paged_inference.model.llama import LlamaForCausalLM
-from paged_inference.output_processor import OutputProcessor
+from llm_inference import LLM
+from llm_inference.config import EngineConfig
+from llm_inference.engine.request import EngineRequest, RequestStatus
+from llm_inference.input_processor import InputProcessor
+from llm_inference.model.llama import LlamaForCausalLM
+from llm_inference.output_processor import OutputProcessor
 
 
 class StubTokenizer:
@@ -131,10 +131,10 @@ def test_generate__rejects_batch_exceeding_context_length(
     write_model_weights(tmp_path)
     tokenizer = StubTokenizer()
     monkeypatch.setattr(
-        "paged_inference.llm.AutoTokenizer.from_pretrained",
+        "llm_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
-    monkeypatch.setattr("paged_inference.llm.LocalExecutor", FakeExecutor)
+    monkeypatch.setattr("llm_inference.llm.LocalExecutor", FakeExecutor)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     llm = LLM(tmp_path, kv_cache_memory_bytes=4096)
@@ -161,7 +161,7 @@ def test_generate__runs_local_checkpoint_to_finished_output(
     write_model_weights(tmp_path)
     tokenizer = StubTokenizer()
     monkeypatch.setattr(
-        "paged_inference.llm.AutoTokenizer.from_pretrained",
+        "llm_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
     if not torch.cuda.is_available():
@@ -219,10 +219,10 @@ def test_llm_shutdown__is_idempotent(
     write_model_config(tmp_path)
     tokenizer = StubTokenizer()
     monkeypatch.setattr(
-        "paged_inference.llm.AutoTokenizer.from_pretrained",
+        "llm_inference.llm.AutoTokenizer.from_pretrained",
         lambda model_path: tokenizer,
     )
-    monkeypatch.setattr("paged_inference.llm.LocalExecutor", FakeExecutor)
+    monkeypatch.setattr("llm_inference.llm.LocalExecutor", FakeExecutor)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     llm = LLM(tmp_path, kv_cache_memory_bytes=4096)

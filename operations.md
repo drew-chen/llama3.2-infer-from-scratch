@@ -2,10 +2,10 @@
 
 ## Setup
 
-This project uses Python 3.14 and [uv](https://docs.astral.sh/uv/):
+This project uses Python 3.12 or newer and [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv python install 3.14
+uv python install 3.12
 uv sync
 ```
 
@@ -21,7 +21,7 @@ uv run python scripts/download_model.py --model-size 3B
 ## Run inference
 
 ```python
-from paged_inference import LLM
+from llm_inference import LLM
 
 
 def main() -> None:
@@ -90,7 +90,7 @@ uv run --no-project --with vllm==0.27.1 \
 ## Test and benchmark tensor parallelism on Modal
 
 The checked-in Modal app provides two single-node, two-GPU validation modes. It
-constructs a cached Python 3.14 image from this project's `uv.lock`; no
+constructs a cached Python 3.12 image from this project's `uv.lock`; no
 Dockerfile or container registry is required.
 
 Install and authenticate the Modal CLI, then run the fast integration test:

@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 
-from paged_inference.engine.request import EngineRequest
+from llm_inference.engine.request import EngineRequest
 
 
 def test_engine_request_init__rejects_empty_prompt() -> None:

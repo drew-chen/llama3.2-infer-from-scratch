@@ -7,11 +7,11 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from paged_inference.model.layers.parallel import (
+from llm_inference.model.layers.parallel import (
     ColumnParallelLinear,
     RowParallelLinear,
 )
-from paged_inference.model.llama import LlamaForCausalLM
+from llm_inference.model.llama import LlamaForCausalLM
 
 _INDEX_FILENAME = "model.safetensors.index.json"
 _WEIGHTS_FILENAME = "model.safetensors"

@@ -3,7 +3,7 @@
 import statistics
 from typing import Literal, NotRequired, TypedDict
 
-type BenchmarkEngine = Literal["paged_inference", "vllm"]
+type BenchmarkEngine = Literal["llm_inference", "vllm"]
 type TensorParallelSize = Literal[1, 2]
 type OutputTokenIds = list[list[int]]
 

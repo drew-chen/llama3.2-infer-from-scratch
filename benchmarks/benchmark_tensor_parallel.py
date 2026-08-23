@@ -16,7 +16,7 @@ from benchmark_reporting import (
 )
 from benchmark_scenarios import COMPARABLE_END_TO_END_SCENARIOS, EndToEndScenario
 
-from paged_inference import LLM
+from llm_inference import LLM
 
 
 def gpu_inventory() -> list[GpuInfo]:
@@ -118,7 +118,7 @@ def main() -> None:
             )
 
     result: BenchmarkResult = {
-        "engine": "paged_inference",
+        "engine": "llm_inference",
         "model_path": str(args.model_path),
         "tensor_parallel_size": cast(TensorParallelSize, args.tensor_parallel_size),
         "kv_cache_memory_mib_per_gpu": args.kv_cache_memory_mib,

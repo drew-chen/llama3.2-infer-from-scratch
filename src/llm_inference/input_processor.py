@@ -4,7 +4,7 @@ import uuid
 
 from transformers import PreTrainedTokenizerBase
 
-from paged_inference.engine.request import EngineRequest
+from llm_inference.engine.request import EngineRequest
 
 
 class InputProcessor:

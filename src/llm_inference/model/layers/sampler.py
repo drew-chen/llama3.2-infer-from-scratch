@@ -11,7 +11,7 @@ import torch
 import torch.distributed as dist
 from torch import nn
 
-from paged_inference.model.layers.parallel import (
+from llm_inference.model.layers.parallel import (
     DEFAULT_PARALLEL_CTX,
     TensorParallelContext,
 )

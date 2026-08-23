@@ -6,14 +6,14 @@ from typing import Self
 import torch
 from transformers import AutoTokenizer
 
-from paged_inference.config import EngineConfig
-from paged_inference.engine.core import EngineCore
-from paged_inference.engine.kv_cache import KVCacheManager
-from paged_inference.engine.request import EngineRequest
-from paged_inference.engine.scheduler import Scheduler
-from paged_inference.executor import LocalExecutor, MultiProcExecutor
-from paged_inference.input_processor import InputProcessor
-from paged_inference.output_processor import OutputProcessor, RequestOutput
+from llm_inference.config import EngineConfig
+from llm_inference.engine.core import EngineCore
+from llm_inference.engine.kv_cache import KVCacheManager
+from llm_inference.engine.request import EngineRequest
+from llm_inference.engine.scheduler import Scheduler
+from llm_inference.executor import LocalExecutor, MultiProcExecutor
+from llm_inference.input_processor import InputProcessor
+from llm_inference.output_processor import OutputProcessor, RequestOutput
 
 
 class LLM:

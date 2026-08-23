@@ -3,10 +3,10 @@ import uuid
 import pytest
 import torch
 
-from paged_inference.engine.core import EngineCore
-from paged_inference.engine.kv_cache import KVCacheManager
-from paged_inference.engine.request import EngineRequest, RequestStatus
-from paged_inference.engine.scheduler import ScheduledWork, Scheduler
+from llm_inference.engine.core import EngineCore
+from llm_inference.engine.kv_cache import KVCacheManager
+from llm_inference.engine.request import EngineRequest, RequestStatus
+from llm_inference.engine.scheduler import ScheduledWork, Scheduler
 
 
 def make_request() -> EngineRequest:

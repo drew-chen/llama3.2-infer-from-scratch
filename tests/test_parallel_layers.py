@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch import nn
 
-from paged_inference.model.layers import (
+from llm_inference.model.layers import (
     ColumnParallelLinear,
     RowParallelLinear,
     TensorParallelContext,

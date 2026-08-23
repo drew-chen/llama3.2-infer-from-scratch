@@ -6,7 +6,7 @@ from typing import Literal
 import torch
 from torch.nn import functional as F
 
-from paged_inference.kernel.triton_paged_attention import triton_paged_attention
+from llm_inference.kernel.triton_paged_attention import triton_paged_attention
 
 
 @dataclass(slots=True)

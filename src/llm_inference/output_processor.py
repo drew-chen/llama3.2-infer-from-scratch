@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from paged_inference.engine.request import EngineRequest
+from llm_inference.engine.request import EngineRequest
 
 
 class TokenDecoder(Protocol):

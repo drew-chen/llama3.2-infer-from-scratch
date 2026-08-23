@@ -5,10 +5,10 @@ import pytest
 import torch
 from torch import nn
 
-from paged_inference.engine.request import EngineRequest
-from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.kernel.paged_attention import AttentionMetadata
-from paged_inference.model.runner import ModelRunner
+from llm_inference.engine.request import EngineRequest
+from llm_inference.engine.scheduler import ScheduledWork
+from llm_inference.kernel.paged_attention import AttentionMetadata
+from llm_inference.model.runner import ModelRunner
 
 
 class RecordingModel(nn.Module):

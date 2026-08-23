@@ -7,8 +7,8 @@ from safetensors.torch import save_file
 from torch import nn
 from transformers import LlamaConfig
 
-from paged_inference.config import EngineConfig
-from paged_inference.model.llama import LlamaForCausalLM
+from llm_inference.config import EngineConfig
+from llm_inference.model.llama import LlamaForCausalLM
 
 type ConfigFactory = Callable[..., EngineConfig]
 type ModelInitializer = Callable[[nn.Module], None]

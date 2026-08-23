@@ -9,8 +9,8 @@ from typing import Literal, TypedDict
 import torch
 from torch.utils.benchmark import Timer
 
-from paged_inference.config import EngineConfig
-from paged_inference.kernel.paged_attention import paged_attention
+from llm_inference.config import EngineConfig
+from llm_inference.kernel.paged_attention import paged_attention
 
 
 class PagedAttentionMeasurement(TypedDict):

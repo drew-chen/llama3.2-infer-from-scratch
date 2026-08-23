@@ -4,8 +4,8 @@ from typing import Protocol
 
 import torch
 
-from paged_inference.engine.request import EngineRequest, RequestStatus
-from paged_inference.engine.scheduler import ScheduledWork, Scheduler
+from llm_inference.engine.request import EngineRequest, RequestStatus
+from llm_inference.engine.scheduler import ScheduledWork, Scheduler
 
 
 class ModelExecutor(Protocol):

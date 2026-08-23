@@ -4,15 +4,15 @@ from pathlib import Path
 
 import torch
 
-from paged_inference.config import EngineConfig
-from paged_inference.engine.scheduler import ScheduledWork
-from paged_inference.kernel.paged_attention import (
+from llm_inference.config import EngineConfig
+from llm_inference.engine.scheduler import ScheduledWork
+from llm_inference.kernel.paged_attention import (
     AttentionBackend,
     AttentionMetadata,
 )
-from paged_inference.model.layers import GreedySampler, TensorParallelContext
-from paged_inference.model.llama import LlamaForCausalLM
-from paged_inference.model.loader import load_hf_safetensors
+from llm_inference.model.layers import GreedySampler, TensorParallelContext
+from llm_inference.model.llama import LlamaForCausalLM
+from llm_inference.model.loader import load_hf_safetensors
 
 
 class ModelRunner:
