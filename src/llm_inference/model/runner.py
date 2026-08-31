@@ -73,9 +73,9 @@ class ModelRunner:
         Tokens from all requests are flattened into ``input_ids``, ``positions``,
         and ``slot_mapping``, each with shape ``[num_scheduled_tokens]``. Block
         tables are padded to ``[num_requests, max_num_blocks]``. Rank zero returns
-        one global greedy token ID per request with shape ``[num_requests]``.
-        Other tensor-parallel ranks return an empty tensor after contributing
-        their local candidates to rank zero.
+        one greedily selected global token ID per request with shape
+        ``[num_requests]``. Other tensor-parallel ranks return an empty tensor
+        after contributing their local candidates to rank zero.
         """
 
         requests = scheduled_work.requests

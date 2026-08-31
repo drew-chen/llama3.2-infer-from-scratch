@@ -90,15 +90,5 @@ class RowParallelLinear(nn.Module):
 
         output = F.linear(inputs, self.weight)
         if self.parallel_ctx.size > 1:
-            if not dist.is_initialized():
-                raise RuntimeError(
-                    "torch.distributed must be initialized for row-parallel execution"
-                )
-            world_size = dist.get_world_size()
-            if world_size != self.parallel_ctx.size:
-                raise RuntimeError(
-                    "torch.distributed world size must equal tensor_parallel_size "
-                    f"({world_size} != {self.parallel_ctx.size})"
-                )
             dist.all_reduce(output)
         return output

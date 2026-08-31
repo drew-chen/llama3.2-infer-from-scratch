@@ -93,8 +93,8 @@ multiprocessing pipes. Each worker holds its model shard and a rank-local paged
 KV cache. Column-parallel layers produce local output shards, while row-parallel
 layers use NCCL all-reductions to combine partial results. The LM head is
 partitioned by vocabulary: ranks send their local maximum logits and indices to
-rank zero, which selects the global greedy result and returns those token IDs to
-the parent.
+rank zero, which selects each request's global maximum and returns the
+corresponding token IDs to the parent.
 
 ## Benchmarks
 

@@ -76,9 +76,6 @@ def test_greedy_sampler_forward__selects_across_vocabulary_shards(
     sampler = GreedySampler(TensorParallelContext(size=2, rank=0))
     local_logits = torch.tensor([[0.2, 0.9], [1.2, 0.5], [5.0, 4.0]])
 
-    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
-    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
-
     gathers = []
 
     def gather_candidates(values, gather_list, dst) -> None:
@@ -105,9 +102,6 @@ def test_greedy_sampler_forward__nonzero_rank_returns_empty_tensor(
 ) -> None:
     sampler = GreedySampler(TensorParallelContext(size=2, rank=1))
     local_logits = torch.tensor([[0.2, 0.9], [5.0, 4.0]])
-
-    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
-    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
 
     gathers = []
 

@@ -48,8 +48,6 @@ def test_row_parallel_linear_forward__sums_partial_products(
             layer.weight.copy_(dense.weight.chunk(2, dim=1)[rank])
 
     other_partial = torch.nn.functional.linear(input_shards[1], layers[1].weight)
-    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
-    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
 
     def add_other_rank(output: torch.Tensor, **_kwargs: object) -> None:
         output.add_(other_partial)
@@ -57,17 +55,6 @@ def test_row_parallel_linear_forward__sums_partial_products(
     monkeypatch.setattr(torch.distributed, "all_reduce", add_other_rank)
 
     torch.testing.assert_close(layers[0](input_shards[0]), dense(inputs))
-
-
-def test_row_parallel_linear_forward__requires_matching_distributed_world_size(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    layer = RowParallelLinear(8, 5, parallel_ctx=TensorParallelContext(size=2))
-    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
-    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 1)
-
-    with pytest.raises(RuntimeError, match="world size must equal"):
-        layer(torch.randn(3, 4))
 
 
 @pytest.mark.parametrize(
